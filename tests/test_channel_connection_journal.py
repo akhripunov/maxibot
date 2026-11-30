@@ -11,7 +11,7 @@ from app.bot.channel_connection_recovery import RecoveryStorageError
 from app.bot.runtime import MaxBotRuntime
 from app.bot.menu import render_screen
 from app.db.models import Admin, Base, ChannelConnectionJournalEvent as Event
-from app.integrations.max_client import MaxApiError, MaxUpdate
+from app.integrations.max_client import MaxApiError, MaxMessage, MaxUpdate
 
 
 @pytest.fixture
@@ -133,3 +133,24 @@ async def test_missing_chat_id_has_actor_trace(journal):
         row = await db.scalar(select(Event))
         assert row.event == "missing_chat_id" and row.actor_id == "101"
         assert row.chat_id is None and row.owner_id is None
+
+
+async def test_private_search_command_rejects_non_owner_and_renders_owner_history(journal, monkeypatch):
+    audit, sessions = journal
+    monkeypatch.setattr("app.bot.runtime.settings.maxibot_owner_user_id", "101")
+    await audit.record("metadata_read", chat_id=-404, title="Moscow FM")
+    client = SimpleNamespace(send_message=AsyncMock())
+    runtime = MaxBotRuntime(client, sessions)
+    runtime._render = AsyncMock()
+    event = MaxUpdate(update_type="message_created", user_id="202",
+                      message=MaxMessage("m1", "202", "Other", "/connection_log Moscow FM", recipient_id="999"))
+    await runtime._message(event)
+    assert "доступен только владельцу" in client.send_message.await_args.args[1]
+    event.user_id = "101"
+    event.message.sender_id = "101"
+    await runtime._message(event)
+    assert "Moscow FM" in client.send_message.await_args.args[1]
+    assert client.send_message.await_args.kwargs["disable_link_preview"] is True
+    event.message.text = "/connection_log chat -404"
+    await runtime._message(event)
+    runtime._render.assert_awaited_once_with("101", "owner_connect_log:chat:-404:0")

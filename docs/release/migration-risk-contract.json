@@ -24,6 +24,7 @@
     "docs/release/migration-risk-contract.json",
     "scripts/postgres_channel_journal_rehearsal.py",
     "scripts/postgres_migration_rehearsal.py",
+    "tests/release/test_kamal_release_workflow.py",
     "tests/test_channel_connection_journal.py"
   ],
   "rehearsal_script": "scripts/postgres_channel_journal_rehearsal.py",
