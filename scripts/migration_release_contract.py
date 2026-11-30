@@ -370,18 +370,35 @@ def _git_paths(base: str, head: str) -> list[str]:
     return result.stdout.splitlines()
 
 
+def _read_paths_stdin(stream) -> list[str]:
+    """Read only the exact Git diff produced by the verified release runner.
+
+    CI still derives its own paths from Git. Production uses this transport
+    because the image sees a read-only bind mount owned by the host runner.
+    No path is inferred from the contract itself.
+    """
+    paths = stream.read().splitlines()
+    if not paths or len(paths) != len(set(paths)) or any(
+        not path or path.startswith("/") or any(part in {"", ".", ".."} for part in path.split("/"))
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in path) for path in paths
+    ):
+        raise ValueError("exact Git diff paths from runner are empty or malformed")
+    return paths
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--head-sha", required=True)
     parser.add_argument("--database-head", required=True)
+    parser.add_argument("--paths-stdin", action="store_true", help="exact Git paths piped from verified production runner")
     args = parser.parse_args()
     if not SHA_RE.fullmatch(args.base_sha) or not SHA_RE.fullmatch(args.head_sha):
         raise ValueError("candidate base/head SHA is malformed")
     contract = json.loads((ROOT / CONTRACT_PATH).read_text(encoding="utf-8"))
     result = evaluate_contract(
         contract,
-        _git_paths(args.base_sha, args.head_sha),
+        _read_paths_stdin(sys.stdin) if args.paths_stdin else _git_paths(args.base_sha, args.head_sha),
         args.base_sha,
         args.database_head,
         load_alembic_graph(ROOT / "alembic/versions"),

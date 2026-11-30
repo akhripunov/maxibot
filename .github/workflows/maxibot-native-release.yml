@@ -453,7 +453,7 @@ jobs:
           echo "PRODUCTION_SSH=$RUNNER_TEMP/ssh/id_ed25519" >> "$GITHUB_ENV"
           echo "PRODUCTION_KNOWN_HOSTS_FILE=$RUNNER_TEMP/ssh/known_hosts" >> "$GITHUB_ENV"
           candidate_python() {
-            docker run --rm --network none \
+            docker run --rm --network none -i \
               --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
               --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
           }
@@ -570,13 +570,17 @@ jobs:
           migration_target=
           migration_contract='{}'
           if [[ "$migration_rollback" != true ]] && ! git diff --quiet "$baseline_sha" "$CANDIDATE_SHA" -- alembic app/db/models.py docker-compose.vps.yml; then
-            migration_contract="$(candidate_python scripts/migration_release_contract.py --base-sha "$baseline_sha" --head-sha "$CANDIDATE_SHA" --database-head "$database_head")" || fail 'migration risk contract or Alembic graph is invalid'
+            # The runner owns the verified Git checkout. Do not rely on Git
+            # recognizing a bind-mounted repo inside the isolated image.
+            migration_diff="$(git diff --name-only "$baseline_sha" "$CANDIDATE_SHA")" || fail 'exact migration Git diff failed'
+            [[ -n "$migration_diff" ]] || fail 'exact migration Git diff is empty'
+            migration_contract="$(printf '%s\n' "$migration_diff" | candidate_python scripts/migration_release_contract.py --base-sha "$baseline_sha" --head-sha "$CANDIDATE_SHA" --database-head "$database_head" --paths-stdin)" || fail 'migration risk contract or Alembic graph is invalid'
             migration_required="$(jq -r '.migration_required' <<< "$migration_contract")"
             migration_resume="$(jq -r '.migration_resume' <<< "$migration_contract")"
             migration_source="$(jq -r '.source_revision // empty' <<< "$migration_contract")"
             migration_target="$(jq -r '.target_revision // empty' <<< "$migration_contract")"
             if [[ "$migration_required" == true && "$RELEASE_OPERATION" != rollback ]]; then
-              python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER" <<'PY' || fail 'production migration requires owner publication on protected main'
+              candidate_python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER" <<'PY' || fail 'production migration requires owner publication on protected main'
           import sys
           from scripts.migration_release_contract import validate_owner_main_publication
           validate_owner_main_publication(*sys.argv[1:])
@@ -1004,7 +1008,7 @@ jobs:
           [[ "$MIGRATION_RESUME" == true || "$MIGRATION_RESUME" == false ]]
           schema_contract_b64="$(jq -c '.schema' <<< "$MIGRATION_CONTRACT_JSON" | base64 -w0)"
           candidate_python() {
-            docker run --rm --network none \
+            docker run --rm --network none -i \
               --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
               --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
           }

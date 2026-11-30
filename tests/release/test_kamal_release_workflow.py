@@ -257,7 +257,10 @@ def test_kamal_deploy_uses_runtime_baseline_and_scoped_0099_backup_restore_witho
     assert 'bash scripts/frozen_path_guard.sh --base "$baseline_sha" --head "$CANDIDATE_SHA"' in baseline
     assert "--owner-approved-task ME-53" not in baseline
     assert "candidate_python()" in baseline
-    assert 'docker run --rm --network none' in baseline
+    assert 'docker run --rm --network none -i' in baseline
+    assert 'migration_diff="$(git diff --name-only "$baseline_sha" "$CANDIDATE_SHA")"' in baseline
+    assert '--paths-stdin' in baseline
+    assert 'candidate_python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER"' in baseline
     assert '--mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly' in baseline
     assert '--workdir /workspace --entrypoint python "$IMAGE_REF" "$@"' in baseline
     assert 'candidate_python scripts/verify_migration_schema_contract.py --print-query' in baseline
@@ -267,7 +270,7 @@ def test_kamal_deploy_uses_runtime_baseline_and_scoped_0099_backup_restore_witho
 
     migration_apply = next(step for step in steps if step.get("name") == "Apply or forward-resume the exact contract target from the immutable candidate image")["run"]
     assert "candidate_python()" in migration_apply
-    assert 'docker run --rm --network none' in migration_apply
+    assert 'docker run --rm --network none -i' in migration_apply
     assert 'candidate_python scripts/verify_migration_schema_contract.py --print-query' in migration_apply
     assert 'candidate_python scripts/verify_migration_schema_contract.py --contract-b64' in migration_apply
     assert '| python scripts/verify_migration_schema_contract.py' not in migration_apply

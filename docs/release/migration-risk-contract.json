@@ -13,6 +13,7 @@
     "alembic/versions/0100_channel_connection_journal.py"
   ],
   "approved_paths": [
+    ".github/workflows/maxibot-native-release.yml",
     "alembic/versions/0100_channel_connection_journal.py",
     "app/bot/channel_connection_journal.py",
     "app/bot/menu.py",
@@ -22,10 +23,12 @@
     "docs/channel-connection-recovery.md",
     "docs/release/migration-risk-contract-0099.json",
     "docs/release/migration-risk-contract.json",
+    "scripts/migration_release_contract.py",
     "scripts/postgres_channel_journal_rehearsal.py",
     "scripts/postgres_migration_rehearsal.py",
     "tests/release/test_kamal_release_workflow.py",
-    "tests/test_channel_connection_journal.py"
+    "tests/test_channel_connection_journal.py",
+    "tests/test_migration_release_contract.py"
   ],
   "rehearsal_script": "scripts/postgres_channel_journal_rehearsal.py",
   "frozen_paths": [

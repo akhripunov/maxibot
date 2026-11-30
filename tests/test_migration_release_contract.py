@@ -434,3 +434,17 @@ def test_schema_contract_verifier_accepts_snapshot_larger_than_exec_argument_lim
     )
     assert result.returncode == 0, result.stderr
     assert "MIGRATION_SCHEMA_SOURCE=PASS" in result.stdout
+
+
+def test_verified_runner_diff_stdin_keeps_exact_scope_and_rejects_bad_transport():
+    import io
+    import pytest
+    contract = _contract()
+    paths = CONTRACT_MODULE._read_paths_stdin(io.StringIO("\n".join(contract["approved_paths"]) + "\n"))
+    result = CONTRACT_MODULE.evaluate_contract(contract, paths, "a" * 40, "0098_source", _graph())
+    assert result["migration_required"] is True
+    with pytest.raises(ValueError, match="exactly match"):
+        CONTRACT_MODULE.evaluate_contract(contract, paths + ["unapproved.py"], "a" * 40, "0098_source", _graph())
+    for malformed in ("", "\n", "/tmp/x\n", "../x\n", "a/../b\n", "a\na\n", "a\tbad\n"):
+        with pytest.raises(ValueError, match="empty or malformed"):
+            CONTRACT_MODULE._read_paths_stdin(io.StringIO(malformed))
