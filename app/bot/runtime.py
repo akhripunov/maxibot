@@ -22,7 +22,7 @@ from app.domain.services import default_welcome, render_channel_welcome_message,
 from app.core.config import settings
 from app.worker_health import write_heartbeat
 from app.bot.channel_connection_recovery import RecoveryStorageError, SUCCESS, activity_channel_id
-from app.bot.channel_connection_journal import CONNECT_ACTIONS, parse_screen, safe_id
+from app.bot.channel_connection_journal import CONNECT_ACTIONS, parse_screen, safe_id, search_channel_titles, render_journal_search
 from app.daily_reports import send_due_daily_reports
 from app.integrations.max_client import MaxClient, MaxMessage, MaxUpdate, RealMaxClient, MaxApiError
 from app.security_tokens import decrypt_token, encrypt_token
@@ -1688,6 +1688,7 @@ class MaxBotRuntime:
         # explicitly treated as untrusted model output.  Keep preview
         # suppression scoped to this screen; regular MAXIBOT screens may
         # retain their existing preview behavior.
+        # Journal titles also originate from untrusted provider metadata.
         ai_result_screen = screen.startswith("ads:") or parse_screen(screen) is not None
         if stored_message_id and not force_new:
             try:
@@ -2108,6 +2109,8 @@ class MaxBotRuntime:
         except MaxApiError as exc:
             if exc.status_code != 403:
                 raise
+            await self._audit_connection("permissions_denied", chat_id=channel_external_id,
+                                         actor_id=expected_owner_id, status="error", reason="max_api_403")
             # MAX restricts this endpoint to bot administrators. The initial
             # subscriber event can arrive before that permission is granted.
             owner = chat.get("owner_id") if isinstance(chat, dict) else None
@@ -2263,7 +2266,12 @@ class MaxBotRuntime:
             logger.exception("MAX_CHANNEL_RECOVERY_STORAGE_FAILED")
 
     async def _bot_added(self, update: MaxUpdate):
-        if not update.chat_id or update.bot_connection_id:
+        if update.bot_connection_id:
+            return
+        if not update.chat_id:
+            if update.update_type in {"bot_added", "bot_removed"}:
+                await self._audit_connection("missing_chat_id", actor_id=update.user_id,
+                                             status="unknown", reason=update.update_type)
             return
         raw = update.raw or {}
         nested_chat = raw.get("chat") if isinstance(raw.get("chat"), dict) else {}
@@ -2283,6 +2291,7 @@ class MaxBotRuntime:
             event = update.update_type if is_channel_event else update.update_type + "_unclassified"
             await self._audit_connection(event, actor_id=update.user_id,
                                          chat_id=update.chat_id,
+                                         title=nested_chat.get("title") if is_channel_event else None,
                                          status="removed" if update.update_type == "bot_removed" else "observed")
         if self.channel_recovery is not None:
             if is_channel_event and update.update_type == "bot_added":
@@ -2424,6 +2433,32 @@ class MaxBotRuntime:
         normalized_text = (message.text or "").strip().lower()
         actor_id = self._event_user_id(update)
         command = normalized_text.split(maxsplit=1)
+        if command and command[0] == "/connection_log" and message.recipient_id and message.sender_id:
+            # Private, configured platform owner only. No group commands or
+            # implicit channel owner authorization may disclose this journal.
+            configured_owner = (settings.maxibot_owner_user_id or "").strip()
+            if not configured_owner or str(message.sender_id) != configured_owner:
+                await self.client.send_message(message.sender_id, "⛔ Раздел доступен только владельцу MAXIBOT.")
+                return
+            query = (message.text or "").strip().split(maxsplit=1)
+            argument = query[1].strip() if len(query) == 2 else ""
+            if not argument:
+                await self._render(message.sender_id, "owner_connect_log")
+                return
+            parts = argument.split(maxsplit=1)
+            if len(parts) == 2 and parts[0].lower() in {"user", "chat"}:
+                kind = parts[0].lower()
+                value = safe_id(parts[1], allow_negative=kind == "chat")
+                if value:
+                    await self._render(message.sender_id, f"owner_connect_log:{kind}:{value}:0")
+                else:
+                    await self.client.send_message(message.sender_id, "Некорректный ID.")
+                return
+            async with self.session_factory() as db:
+                rows = await search_channel_titles(db, argument)
+            text, keyboard = render_journal_search(rows)
+            await self.client.send_message(message.sender_id, text, keyboard, disable_link_preview=True)
+            return
         if command and command[0] == "/connect_channel" and message.recipient_id and message.sender_id:
             await self._channel_admin_done(message.sender_id, command[1] if len(command) == 2 else "")
             return

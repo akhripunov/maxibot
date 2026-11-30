@@ -1,12 +1,11 @@
 """Private durable audit trail for primary channel onboarding; no raw MAX updates."""
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from app.db.models import ChannelConnectionJournalEvent as Event
 
@@ -115,6 +114,42 @@ async def journal_page(db, kind, value, page):
                                   .offset(page * PAGE_SIZE).limit(PAGE_SIZE + 1))).all())
 
 
+async def search_channel_titles(db, query):
+    query = query.strip()[:100]
+    if not query:
+        return []
+    # Literal substring search; user-supplied wildcard characters stay literal.
+    pattern = "%" + query.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    cutoff = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
+    matches = (await db.execute(
+        select(Event.chat_id, func.max(Event.created_at).label("last_seen"))
+        .where(Event.created_at >= cutoff, Event.chat_id.is_not(None),
+               func.lower(Event.channel_title).like(pattern.lower(), escape="!"))
+        .group_by(Event.chat_id).order_by(func.max(Event.created_at).desc(), Event.chat_id).limit(PAGE_SIZE)
+    )).all()
+    # Retrieve the latest matching title for each distinct channel.
+    result = []
+    for chat_id, _ in matches:
+        title = await db.scalar(select(Event.channel_title).where(
+            Event.chat_id == chat_id, Event.created_at >= cutoff,
+            func.lower(Event.channel_title).like(pattern.lower(), escape="!"),
+        ).order_by(Event.created_at.desc(), Event.id.desc()).limit(1))
+        result.append((chat_id, title))
+    return result
+
+
+def render_journal_search(rows):
+    lines = ["🔎 Поиск в журнале подключений", ""]
+    keyboard = []
+    for chat_id, title in rows:
+        lines.append(f"{title or 'Без названия'} · {chat_id}")
+        keyboard.append([{"text": f"📢 {chat_id}", "callback_data": f"owner_connect_log:chat:{chat_id}:0"}])
+    if not rows:
+        lines.append("Совпадений за последние 90 дней нет.")
+    keyboard.append([{"text": "⬅️ Журнал", "callback_data": "owner_connect_log"}])
+    return "\n".join(lines), keyboard
+
+
 def render_journal_page(rows, kind, value, page):
     more = len(rows) > PAGE_SIZE
     labels = {"all": "Все попытки", "user": f"Пользователь {value}", "chat": f"Канал {value}"}
@@ -125,6 +160,7 @@ def render_journal_page(rows, kind, value, page):
         "bot_removed": "Бот удалён", "bot_removed_unclassified": "Удаление: тип неизвестен",
         "activity_candidate": "Обнаружен кандидат", "verification_started": "Проверка",
         "metadata_read": "Получены метаданные", "roles_checked": "Проверены права",
+        "permissions_denied": "MAX отклонил запрос прав", "missing_chat_id": "Событие без ID канала",
         "verification_result": "Результат проверки", "cancel_clicked": "Отмена подключения",
     }
     status_labels = {
@@ -161,6 +197,8 @@ def render_journal_page(rows, kind, value, page):
             keyboard.append(links)
     if not rows:
         lines.append("Записей нет. История начинается с выпуска журнала.")
+    if kind == "all":
+        lines.append("Поиск: /connection_log Название канала\nID: /connection_log user 123 или /connection_log chat -123")
     nav = []
     if page:
         nav.append({"text": "⬅️", "callback_data": f"owner_connect_log:{kind}:{value or '0'}:{page-1}"})

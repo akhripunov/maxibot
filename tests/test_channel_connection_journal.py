@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.bot.channel_connection_journal import ChannelConnectionJournal, journal_page, parse_screen, render_journal_page
+from app.bot.channel_connection_journal import ChannelConnectionJournal, journal_page, parse_screen, render_journal_page, search_channel_titles
 from app.bot.channel_connection_recovery import RecoveryStorageError
 from app.bot.runtime import MaxBotRuntime
 from app.bot.menu import render_screen
@@ -76,7 +76,7 @@ async def test_metadata_saved_before_permission_failure(journal):
     await runtime._attempt_primary_channel_connection("-404")
     async with sessions() as db:
         rows = await journal_page(db, "chat", "-404", 0)
-        assert {row.event for row in rows} == {"verification_started", "metadata_read", "verification_result"}
+        assert {row.event for row in rows} == {"verification_started", "metadata_read", "permissions_denied", "verification_result"}
         assert any(row.channel_title == "Moscow FM" for row in rows)
         assert any(row.reason == "max_api_403" for row in rows)
         assert all(row.owner_id is None and row.bot_is_admin is None for row in rows)
@@ -111,3 +111,25 @@ def test_screen_parse(screen):
 @pytest.mark.parametrize("screen", ["owner_connect_log:user:-1:0", "owner_connect_log:all:5:0", "owner_connect_log:chat:abc:0"])
 def test_bad_screen_parse(screen):
     assert parse_screen(screen) is None
+
+
+async def test_title_search_literal_case_insensitive_and_distinct(journal):
+    audit, sessions = journal
+    await audit.record("metadata_read", chat_id=-404, title="Moscow FM")
+    await audit.record("metadata_read", chat_id=-404, title="Moscow FM")
+    await audit.record("metadata_read", chat_id=-505, title="Moscow OTHER")
+    await audit.record("metadata_read", chat_id=-606, title="100% FM")
+    async with sessions() as db:
+        assert await search_channel_titles(db, "moscow fm") == [("-404", "Moscow FM")]
+        assert await search_channel_titles(db, "%") == [("-606", "100% FM")]
+
+
+async def test_missing_chat_id_has_actor_trace(journal):
+    audit, sessions = journal
+    runtime = MaxBotRuntime(SimpleNamespace(), sessions)
+    runtime.connection_journal = audit
+    await runtime.handle(MaxUpdate(update_type="bot_added", user_id="101"))
+    async with sessions() as db:
+        row = await db.scalar(select(Event))
+        assert row.event == "missing_chat_id" and row.actor_id == "101"
+        assert row.chat_id is None and row.owner_id is None

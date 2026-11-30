@@ -62,6 +62,8 @@ normal registration and attribution remain idempotent and unchanged.
 
 The existing owner-only /admin → «Журнал подключений» screen shows the latest
 90 days (8 events per page) and exact user/channel history from row buttons.
+The private owner-only command `/connection_log <title>` searches known titles;
+`/connection_log user <id>` and `/connection_log chat <id>` open exact histories.
 No user-level or provider writes. The existing daily-report loop prunes rows
 older than 90 days in batches of 1000; no extra poller. No historical backfill:
 an absent channel identity cannot be fabricated from old user clicks.
