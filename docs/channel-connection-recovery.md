@@ -31,7 +31,7 @@ or membership events with an unambiguous direct chat ID. Untyped membership
 events are candidates only. The retry verifies official chat type, unique owner
 and primary bot administrator rights before using the original registration.
 
-Private dialogs, explicit groups, custom-bot events, forwarded/source IDs and
+Private dialogs, explicit groups, known inbox chats, custom-bot events, forwarded/source IDs and
 contradictory identities are excluded. Ordinary activity does not reconnect a
 channel whose owner deleted it: current registrations and disconnected registry
 entries are checked before enqueue and again in the registration transaction.

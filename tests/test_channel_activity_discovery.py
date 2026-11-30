@@ -11,7 +11,7 @@ from app.bot.runtime import MaxBotRuntime
 from app.bot.menu import MenuRepository, official_bot_added_channel
 from app.db.models import Admin, Base, Channel, ChannelSlugRegistry, LandingPage, TrafficProfile
 from app.integrations.max_client import MaxApiError, MaxUpdate, RealMaxClient
-from tests.test_channel_connection_recovery import MemoryRedis
+from test_channel_connection_recovery import MemoryRedis
 
 
 def parse(raw):
@@ -177,3 +177,16 @@ async def test_activity_storage_failure_precedes_message_dedup(activity_runtime)
     await runtime.handle(event)
     runtime._message.assert_awaited_once()
     assert await runtime.channel_recovery.due() == "-404"
+
+
+async def test_known_inbox_chat_not_queued(activity_runtime):
+    runtime, client, sessions = activity_runtime
+    payload = official_bot_added_channel(client.get_chat.return_value, None, admins=client.get_admins.return_value, bot_user_id=202)
+    await runtime.repo.connect_channel_from_bot_added("-404", payload)
+    async with sessions() as db:
+        channel = await db.scalar(select(Channel))
+        channel.inbox_chat_id = "-505"
+        await db.commit()
+    await runtime.handle(parse({"update_type": "user_added", "chat_id": -505, "user": {"user_id": 303}}))
+    assert await runtime.channel_recovery._get("-505") is None
+    client.get_chat.assert_not_awaited()

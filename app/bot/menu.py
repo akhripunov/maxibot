@@ -3500,6 +3500,8 @@ class MenuRepository:
         async with self.session_factory() as db:
             if await db.scalar(select(Channel.id).where(Channel.external_id == channel_external_id).limit(1)):
                 return "already_registered"
+            if await db.scalar(select(Channel.id).where(Channel.inbox_chat_id == channel_external_id).limit(1)):
+                return "known_inbox_chat"
             disconnected_at = await db.scalar(select(ChannelSlugRegistry.disconnected_at).where(
                 ChannelSlugRegistry.max_channel_external_id == channel_external_id,
             ))
