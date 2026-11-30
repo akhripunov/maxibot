@@ -21,7 +21,7 @@ from app.db.models import Admin, AdsAiOutcome, AdsAiRun, AdsCampaign, AdsRecomme
 from app.domain.services import default_welcome, render_channel_welcome_message, normalize_channel_sent
 from app.core.config import settings
 from app.worker_health import write_heartbeat
-from app.bot.channel_connection_recovery import RecoveryStorageError, SUCCESS
+from app.bot.channel_connection_recovery import RecoveryStorageError, SUCCESS, activity_channel_id
 from app.daily_reports import send_due_daily_reports
 from app.integrations.max_client import MaxClient, MaxMessage, MaxUpdate, RealMaxClient, MaxApiError
 from app.security_tokens import decrypt_token, encrypt_token
@@ -285,6 +285,8 @@ class MaxBotRuntime:
             bool(update.message and update.message.text),
             sorted((update.message.raw or {}).keys()) if update.message else [],
         )
+        # Save unknown direct channel identity before message dedup/dispatch.
+        await self._observe_primary_channel_activity(update)
         if self._is_duplicate_message_update(update):
             logger.info("MAX duplicate update ignored")
             return
@@ -304,6 +306,21 @@ class MaxBotRuntime:
             await self._traffic_membership(update)
         elif update.update_type == "message_created" and update.message:
             await self._message(update)
+
+    async def _observe_primary_channel_activity(self, update: MaxUpdate) -> None:
+        if self.channel_recovery is None:
+            return
+        chat_id = activity_channel_id(update)
+        if chat_id is None:
+            return
+        try:
+            skip = await self.repo.channel_activity_skip(chat_id)
+        except Exception as exc:
+            raise RecoveryStorageError("channel activity registry lookup failed") from exc
+        if skip:
+            return
+        if await self.channel_recovery.remember(chat_id, activity=True):
+            logger.info("MAX_CHANNEL_ACTIVITY_DISCOVERY chat_id=%s", chat_id)
 
     async def _traffic_membership(self, update: MaxUpdate):
         """Persist factual channel membership events when MAX exposes them."""
@@ -2038,9 +2055,16 @@ class MaxBotRuntime:
             logger.exception("MAX live native feed delivery failed")
 
     async def _connect_primary_channel(
-        self, channel_external_id: str, expected_owner_id: str | None = None,
+        self, channel_external_id: str, expected_owner_id: str | None = None, *,
+        activity_recovery: bool = False,
     ) -> dict:
+        if activity_recovery:
+            skip = await self.repo.channel_activity_skip(channel_external_id)
+            if skip:
+                return {"status": "duplicate" if skip == "already_registered" else "rejected", "reason": skip}
         chat = await self.client.get_chat(channel_external_id)
+        if activity_recovery and (not isinstance(chat, dict) or str(chat.get("chat_type") or chat.get("type") or "").lower() != "channel"):
+            return {"status": "rejected", "reason": "not_channel"}
         try:
             admins = await self.client.get_admins(channel_external_id)
         except MaxApiError as exc:
@@ -2068,11 +2092,14 @@ class MaxBotRuntime:
                 if owner_id and not bot_is_admin:
                     return {"status": "needs_admin", "owner_user_id": owner_id}
             return {"status": "rejected", "reason": "official_channel_verification_failed"}
-        result = await self.repo.connect_channel_from_bot_added(channel_external_id, payload)
+        if activity_recovery:
+            result = await self.repo.connect_channel_from_bot_added(channel_external_id, payload, activity_recovery=True)
+        else:
+            result = await self.repo.connect_channel_from_bot_added(channel_external_id, payload)
         if result.get("status") in {"created", "updated", "duplicate"}:
             owner_id = payload["owner_user_id"]
             result["owner_user_id"] = owner_id
-            if expected_owner_id is None:
+            if expected_owner_id is None and not activity_recovery:
                 conversion = await self.repo.queue_system_channel_connected(owner_id)
                 logger.info("SYSTEM_CHANNEL_CONNECTED_CONVERSION status=%s", conversion)
         return result
@@ -2106,10 +2133,15 @@ class MaxBotRuntime:
                 # is safe: registration is verified and idempotent.
                 logger.exception("MAX_CHANNEL_RECOVERY_RESULT_STORE_FAILED")
 
-    async def _attempt_primary_channel_connection(self, chat_id: str, *, retry: bool = False) -> None:
+    async def _attempt_primary_channel_connection(self, chat_id: str, *, retry: bool = False,
+                                                  activity_recovery: bool = False) -> None:
         result = {"status": "error", "reason": "verification_failed"}
         try:
-            if retry:
+            if activity_recovery:
+                result = await asyncio.wait_for(
+                    self._connect_primary_channel(chat_id, activity_recovery=True), timeout=8,
+                )
+            elif retry:
                 result = await asyncio.wait_for(self._connect_primary_channel(chat_id), timeout=8)
             else:
                 result = await self._connect_primary_channel(chat_id)
@@ -2157,7 +2189,10 @@ class MaxBotRuntime:
             chat_id = await self.channel_recovery.due()
             if chat_id:
                 logger.info("MAX_CHANNEL_RECOVERY_RETRY chat_id=%s", chat_id)
-                await self._attempt_primary_channel_connection(chat_id, retry=True)
+                if await self.channel_recovery.is_activity(chat_id):
+                    await self._attempt_primary_channel_connection(chat_id, retry=True, activity_recovery=True)
+                else:
+                    await self._attempt_primary_channel_connection(chat_id, retry=True)
         except RecoveryStorageError:
             logger.exception("MAX_CHANNEL_RECOVERY_STORAGE_FAILED")
 
