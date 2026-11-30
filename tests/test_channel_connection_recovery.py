@@ -130,3 +130,29 @@ async def test_retry_never_registers_ambiguous_owner(setup):
     await runtime._retry_pending_channel_connection()
     runtime.repo.connect_channel_from_bot_added.assert_not_awaited()
     assert (await queue._get("-404"))["status"] == "pending"
+
+
+async def test_polling_does_not_advance_marker_when_recovery_storage_fails(setup, monkeypatch):
+    _, redis, _, client, runtime = setup
+    event = MaxUpdate(update_type="bot_added", chat_id="-404", raw={"is_channel": True})
+    runtime._load_primary_marker = AsyncMock(return_value=7)
+    runtime._store_primary_marker = AsyncMock()
+    runtime._daily_report_loop = AsyncMock()
+    runtime._ads_ai_event_loop = AsyncMock()
+    runtime._poll_custom_bots = AsyncMock()
+    client.updates = AsyncMock(return_value=([event], 8))
+
+    async def fail_store(*args, **kwargs):
+        runtime._stop.set()
+        raise ConnectionError("offline")
+
+    redis.hset = fail_store
+    heartbeat = AsyncMock()
+    monkeypatch.setattr("app.bot.runtime.write_heartbeat", heartbeat)
+    # The outer polling loop handles the failure without committing the cursor.
+    await runtime.run_forever()
+    runtime._store_primary_marker.assert_not_awaited()
+    client.get_chat.assert_not_awaited()
+    heartbeat.assert_not_called()
+    assert runtime.marker == 7
+    await runtime.stop()
