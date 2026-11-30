@@ -365,8 +365,13 @@ def validate_owner_main_publication(ref: str, actor: str, repository_owner: str)
 def _git_paths(base: str, head: str) -> list[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", base, head], cwd=ROOT,
-        check=True, capture_output=True, text=True, timeout=30,
+        check=False, capture_output=True, text=True, timeout=30,
     )
+    if result.returncode:
+        # Preserve bounded stderr so a container Git boundary failure is
+        # diagnosable without attempting any production schema changes.
+        detail = result.stderr.strip()[:500] or "no stderr"
+        raise ValueError(f"git diff failed (exit {result.returncode}): {detail}")
     return result.stdout.splitlines()
 
 
