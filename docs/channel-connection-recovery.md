@@ -21,3 +21,26 @@ available. Inspect using HGET/HSCAN on the private Redis service; do not log raw
 MAX updates, tokens, links or owners. This cannot reconstruct pre-release
 events whose IDs were never saved. A known ID can still be checked through the
 existing authenticated owner recheck.
+
+
+## Passive discovery of historical missing channels
+
+The existing primary polling handler also stores previously unknown direct
+channel IDs from channel-typed activity (including posts and metadata events)
+or membership events with an unambiguous direct chat ID. Untyped membership
+events are candidates only. The retry verifies official chat type, unique owner
+and primary bot administrator rights before using the original registration.
+
+Private dialogs, explicit groups, custom-bot events, forwarded/source IDs and
+contradictory identities are excluded. Ordinary activity does not reconnect a
+channel whose owner deleted it: current registrations and disconnected registry
+entries are checked before enqueue and again in the registration transaction.
+Activity cannot restart exhausted/removed/rejected records. Explicit bot_added
+and authenticated owner recheck remain separate normal reconnect mechanisms.
+Historical recovery does not enqueue advertising onboarding conversions;
+existing membership processing and its attribution rules are unchanged.
+
+Records contain an origin ("activity" or "bot_added") in the same bounded Redis
+hash; pre-existing records without origin retain the normal bot_added behavior.
+No schema migration or second polling stream. An inactive historical channel
+whose ID is absent still requires a fresh qualifying event or verified known ID.

@@ -3495,7 +3495,17 @@ class MenuRepository:
         async with self.session_factory() as db:
             return await resolve_channel_promotion_entitlement(db, admin_external_id, channel_id)
 
-    async def connect_channel_from_bot_added(self, channel_external_id: str, payload: dict) -> dict:
+    async def channel_activity_skip(self, channel_external_id: str) -> str | None:
+        """Activity can discover never-registered channels, not reconnect deleted ones."""
+        async with self.session_factory() as db:
+            if await db.scalar(select(Channel.id).where(Channel.external_id == channel_external_id).limit(1)):
+                return "already_registered"
+            disconnected_at = await db.scalar(select(ChannelSlugRegistry.disconnected_at).where(
+                ChannelSlugRegistry.max_channel_external_id == channel_external_id,
+            ))
+            return "channel_disconnected" if disconnected_at is not None else None
+
+    async def connect_channel_from_bot_added(self, channel_external_id: str, payload: dict, *, activity_recovery: bool = False) -> dict:
         """Create or refresh a primary channel after verification against MAX."""
         owner_id = payload["owner_user_id"]
         async with self.session_factory() as db:
@@ -3504,6 +3514,16 @@ class MenuRepository:
                 await db.execute(sql_text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
                                  {"scope": f"maxibot:primary-channel:{channel_external_id}"})
             channel = await db.scalar(select(Channel).where(Channel.external_id == str(channel_external_id)).with_for_update())
+            if activity_recovery:
+                # Recheck inside the normal registration transaction: ordinary
+                # activity must not refresh an existing channel or undo deletion.
+                if channel:
+                    return {"status": "duplicate", "reason": "already_registered"}
+                disconnected_at = await db.scalar(select(ChannelSlugRegistry.disconnected_at).where(
+                    ChannelSlugRegistry.max_channel_external_id == str(channel_external_id),
+                ))
+                if disconnected_at is not None:
+                    return {"status": "rejected", "reason": "channel_disconnected"}
             admin = await db.scalar(select(Admin).where(Admin.external_id == owner_id))
             if channel:
                 current_admin = await db.get(Admin, channel.admin_id)
@@ -3566,6 +3586,8 @@ class MenuRepository:
                 ChannelSlugRegistry.max_channel_external_id == str(channel_external_id)
             ))
             if registry:
+                if activity_recovery and registry.disconnected_at is not None:
+                    return {"status": "rejected", "reason": "channel_disconnected"}
                 slug = registry.public_slug
                 if await db.scalar(select(Channel.id).where(Channel.public_slug == slug)):
                     return {"status": "rejected", "reason": "channel_slug_conflict"}

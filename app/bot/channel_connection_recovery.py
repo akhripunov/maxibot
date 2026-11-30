@@ -7,6 +7,7 @@ connected channels. Never store MAX payloads, links, owners or credentials.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from redis.exceptions import RedisError
@@ -16,7 +17,64 @@ RETRY_DELAYS = (15, 60, 180, 600, 1800, 3600, 7200, 14400, 28800, 86400)
 RETENTION_SECONDS = 7 * 86400
 MAX_RECORDS = 2048
 SUCCESS = {"created", "updated", "duplicate"}
-PERMANENT_REJECTIONS = {"channel_owned_by_another_admin", "channel_admin_conflict", "channel_slug_conflict"}
+PERMANENT_REJECTIONS = {"channel_owned_by_another_admin", "channel_admin_conflict", "channel_slug_conflict", "channel_disconnected", "not_channel"}
+MEMBERSHIP_EVENTS = {"user_added", "user_removed", "join_request_created", "join_request"}
+NON_ACTIVITY_EVENTS = {"bot_added", "bot_removed", "bot_started", "bot_stopped", "dialog_removed", "message_callback"}
+NON_CHANNEL_TYPES = {"chat", "group", "dialog", "private"}
+
+
+def activity_channel_id(update):
+    """Extract only direct chat identity, never forwarded/link/source IDs.
+
+    Untyped membership events can be candidates; official get_chat must
+    establish that the candidate really is a channel before registration.
+    """
+    if update.bot_connection_id or update.update_type in NON_ACTIVITY_EVENTS:
+        return None
+    raw = update.raw or {}
+    if not isinstance(raw, dict):
+        return None
+    nested = raw.get("chat") if isinstance(raw.get("chat"), dict) else {}
+    message = raw.get("message") or raw.get("body") or {}
+    if not isinstance(message, dict):
+        message = {}
+    recipient = message.get("recipient") or raw.get("recipient") or {}
+    if not isinstance(recipient, dict):
+        return None
+    types = {str(value).lower() for value in (
+        raw.get("chat_type"), raw.get("type"), nested.get("chat_type"), nested.get("type"),
+        recipient.get("chat_type"), recipient.get("type"),
+    ) if value is not None}
+    if types & NON_CHANNEL_TYPES or raw.get("is_channel") is False:
+        return None
+    explicit = raw.get("is_channel") is True or "channel" in types
+    if not explicit and update.update_type not in MEMBERSHIP_EVENTS:
+        return None
+    if recipient.get("user_id") is not None and recipient.get("chat_id") is None:
+        return None
+    direct_ids = [update.chat_id, raw.get("chat_id"), nested.get("chat_id") or nested.get("id"),
+                  recipient.get("chat_id")]
+    if update.update_type in MEMBERSHIP_EVENTS:
+        value = raw.get("channel_id")
+        if isinstance(value, dict):
+            value = value.get("chat_id") or value.get("id")
+        direct_ids.append(value)
+    ids = set()
+    for value in direct_ids:
+        if value is None or value == "":
+            continue
+        if type(value) not in (str, int):
+            return None
+        value = str(value)
+        if not re.fullmatch(r"-?[1-9][0-9]{0,18}", value) or not -(2**63) <= int(value) < 2**63:
+            return None
+        ids.add(value)
+    if len(ids) != 1:
+        return None
+    chat_id = ids.pop()
+    if not explicit and update.user_id is not None and chat_id == str(update.user_id):
+        return None
+    return chat_id
 
 
 class RecoveryStorageError(RuntimeError):
@@ -69,11 +127,18 @@ class ChannelConnectionRecovery:
             records.pop(key, None)
         return records
 
-    async def remember(self, chat_id):
+    async def remember(self, chat_id, *, activity=False):
         chat_id = str(chat_id)
         record = await self._get(chat_id)
+        if record and activity:
+            # Activity never resets a retry budget or resurrects a tombstone.
+            return False
         if record and record["status"] == "pending":
-            return  # A replay must not reset its attempt budget.
+            if record.get("origin") == "activity":
+                # A fresh explicit bot_added is the normal reconnect flow.
+                record["origin"] = "bot_added"
+                await self._put(chat_id, record)
+            return False  # A replay must not reset its attempt budget.
         if record is None:
             records = await self._prune(await self._all())
             if len(records) >= MAX_RECORDS:
@@ -84,8 +149,15 @@ class ChannelConnectionRecovery:
                     raise RecoveryStorageError("channel recovery capacity exhausted")
                 await self._delete([terminal[0][1]])
         now = self.clock()
-        await self._put(chat_id, {"status": "pending", "reason": "bot_added", "attempts": 0,
-                                  "first_seen": now, "updated_at": now, "next_at": now})
+        origin = "activity" if activity else "bot_added"
+        await self._put(chat_id, {"status": "pending", "reason": "channel_activity" if activity else "bot_added",
+                                  "origin": origin, "attempts": 0, "first_seen": now,
+                                  "updated_at": now, "next_at": now})
+        return True
+
+    async def is_activity(self, chat_id):
+        record = await self._get(chat_id)
+        return bool(record and record.get("origin") == "activity")
 
     async def record_result(self, chat_id, result):
         record = await self._get(chat_id)
