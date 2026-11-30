@@ -44,3 +44,26 @@ Records contain an origin ("activity" or "bot_added") in the same bounded Redis
 hash; pre-existing records without origin retain the normal bot_added behavior.
 No schema migration or second polling stream. An inactive historical channel
 whose ID is absent still requires a fresh qualifying event or verified known ID.
+
+
+## ME-71 persistent onboarding journal
+
+A dedicated PostgreSQL table `channel_connection_journal` stores bounded
+structured observations, not raw provider updates or tokens. The sole worker
+records explicit onboarding clicks, rechecks, cancellation, bot addition/removal,
+new activity candidates, verification start, metadata (including titles even
+when admin lookup fails), verified roles and results. An initiator is distinct
+from an independently verified channel owner. Unclassified bot events are not
+proof of channel membership; 403 is an error code, not proof the bot is absent.
+The first observation is committed before verification. Storage failure raises
+the existing fail-closed recovery exception; poll cursor is not acknowledged
+while evidence cannot be saved. Replays may produce duplicate observations;
+normal registration and attribution remain idempotent and unchanged.
+
+The existing owner-only /admin → «Журнал подключений» screen shows the latest
+90 days (8 events per page) and exact user/channel history from row buttons.
+The private owner-only command `/connection_log <title>` searches known titles;
+`/connection_log user <id>` and `/connection_log chat <id>` open exact histories.
+No user-level or provider writes. The existing daily-report loop prunes rows
+older than 90 days in batches of 1000; no extra poller. No historical backfill:
+an absent channel identity cannot be fabricated from old user clicks.

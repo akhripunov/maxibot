@@ -339,11 +339,20 @@ def test_migration_schema_verification_is_contract_driven_and_not_revision_speci
     baseline = next(step for step in steps if step.get("id") == "baseline")["run"]
     migration = next(step for step in steps if step.get("name") == "Apply or forward-resume the exact contract target from the immutable candidate image")["run"]
 
-    contract = json.loads((ROOT / "docs/release/migration-risk-contract.json").read_text())
-    index = contract["schema"]["target"]["indexes"][0]
+    historical = json.loads((ROOT / "docs/release/migration-risk-contract-0099.json").read_text())
+    index = historical["schema"]["target"]["indexes"][0]
     assert index["definition"].startswith("CREATE INDEX ix_offline_conversion_queue_metrica_poll ")
     assert index["valid"] is True and index["ready"] is True
+    contract = json.loads((ROOT / "docs/release/migration-risk-contract.json").read_text())
+    indexes = contract["schema"]["target"]["indexes"]
+    assert {item["name"] for item in indexes} == {
+        "ix_channel_connection_journal_time", "ix_channel_connection_journal_actor",
+        "ix_channel_connection_journal_owner", "ix_channel_connection_journal_chat",
+        "channel_connection_journal_pkey",
+    }
+    assert all(item["valid"] is True and item["ready"] is True for item in indexes)
     assert "0099" not in WORKFLOW.read_text()
+    assert "0100" not in WORKFLOW.read_text()
 
 
 def test_pinned_actionlint_validates_the_active_native_workflow_without_suppressions():

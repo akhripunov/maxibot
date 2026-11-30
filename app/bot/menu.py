@@ -16,6 +16,7 @@ from sqlalchemy import delete, exists, func, insert, select, text as sql_text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.bot.channel_connection_journal import journal_page, parse_screen, render_journal_page
 from sqlalchemy.orm import selectinload
 
 from app.db.models import Admin, Channel, ChannelSlugRegistry, Conversation, Message, BlockedUser, AdminFeedMessage, SupportTicket, SupportTicketMessage, BotConnection, CustomBotSession, CustomBotMessage, LandingPage, TrafficProfile, SystemPromotionProfile, BotPromotionProfile, BotTrafficVisit, BotMaxIdentityLink, BotTrafficEvent, BotConversion, BotRecipientState, TrafficVisit, MembershipEvent, TrafficMembership, TrafficEvent, TrafficAttributionCandidate, MaxIdentityLink, TrafficSubscription, OfflineConversion, MaxJoinEvent, SubscriptionOrder, now
@@ -1566,6 +1567,12 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
             reason = "Нет критичных ошибок" if not periodic.get("failed_runs") else "Есть ошибки collection run; см. статус последнего запуска"
             text = f"⚠️ Ошибки ADS\n\n{reason}\nОшибок: {periodic.get('failed_runs', 0)}\nПовторных попыток: {periodic.get('retry_backlog', 0)}"
         return text, buttons(("⬅️ Хранилище ADS", "ads_storage"), ("⬅️ Администратор", "owner_admin"))
+    journal_screen = parse_screen(screen)
+    if journal_screen is not None:
+        if not is_maxibot_owner(admin):
+            return "⛔ Раздел доступен только владельцу MAXIBOT.", buttons(("⬅️ Главное меню", "home"))
+        kind, value, page = journal_screen
+        return render_journal_page(await journal_page(db, kind, value, page), kind, value, page)
     if screen == "owner_clients":
         if not is_maxibot_owner(admin):
             return "⛔ Раздел доступен только владельцу MAXIBOT.", buttons(("⬅️ Главное меню", "home"))
@@ -2543,7 +2550,7 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
             f"📋 Подключено каналов: {stats['channels_total']} ({stats['own_channels']} мои)\n"
             f"🤖 Подключено ботов: {stats['custom_bots_total']} ({stats['own_bots']} мои)\n\n"
             f"{storage_line}\n{collection_line}",
-            buttons(("👥 Клиенты", "owner_clients"), ("💾 Хранилище ADS", "ads_storage"), ("⬅️ Назад", "home")),
+            buttons(("👥 Клиенты", "owner_clients"), ("📋 Журнал подключений", "owner_connect_log"), ("💾 Хранилище ADS", "ads_storage"), ("⬅️ Назад", "home")),
         )
     if screen == "support_prompt":
         return (

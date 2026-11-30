@@ -9,6 +9,25 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 def uid(): return str(uuid.uuid4())
 def now(): return datetime.now(timezone.utc)
+class ChannelConnectionJournalEvent(Base):
+    __tablename__ = "channel_connection_journal"
+    __table_args__ = (
+        Index("ix_channel_connection_journal_time", "created_at", "id"),
+        Index("ix_channel_connection_journal_actor", "actor_id", "created_at"),
+        Index("ix_channel_connection_journal_owner", "owner_id", "created_at"),
+        Index("ix_channel_connection_journal_chat", "chat_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now)
+    actor_id: Mapped[Optional[str]] = mapped_column(String(32))
+    owner_id: Mapped[Optional[str]] = mapped_column(String(32))
+    chat_id: Mapped[Optional[str]] = mapped_column(String(32))
+    channel_title: Mapped[Optional[str]] = mapped_column(String(255))
+    event: Mapped[str] = mapped_column(String(48), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(64))
+    bot_is_admin: Mapped[Optional[bool]] = mapped_column(Boolean)
+
 class Admin(Base):
     __tablename__="admins"
     id: Mapped[str]=mapped_column(String(36), primary_key=True, default=uid)
