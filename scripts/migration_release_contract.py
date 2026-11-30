@@ -364,9 +364,18 @@ def validate_owner_main_publication(ref: str, actor: str, repository_owner: str)
 
 def _git_paths(base: str, head: str) -> list[str]:
     result = subprocess.run(
-        ["git", "diff", "--name-only", base, head], cwd=ROOT,
-        check=True, capture_output=True, text=True, timeout=30,
+        ["git", "diff", "--name-only", "--no-ext-diff", base, head], cwd=ROOT,
+        check=False, capture_output=True, text=True, timeout=30,
     )
+    if result.returncode:
+        detail = (result.stderr or "").lower()
+        if "dubious ownership" in detail:
+            reason = "checkout ownership mismatch"
+        elif "bad object" in detail or "unknown revision" in detail or "bad revision" in detail:
+            reason = "missing exact commit in checkout"
+        else:
+            reason = "git diff failed"
+        raise ValueError(f"{reason} (exit {result.returncode})")
     return result.stdout.splitlines()
 
 
