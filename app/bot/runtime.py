@@ -21,6 +21,7 @@ from app.db.models import Admin, AdsAiOutcome, AdsAiRun, AdsCampaign, AdsRecomme
 from app.domain.services import default_welcome, render_channel_welcome_message, normalize_channel_sent
 from app.core.config import settings
 from app.worker_health import write_heartbeat
+from app.bot.channel_connection_recovery import RecoveryStorageError, SUCCESS
 from app.daily_reports import send_due_daily_reports
 from app.integrations.max_client import MaxClient, MaxMessage, MaxUpdate, RealMaxClient, MaxApiError
 from app.security_tokens import decrypt_token, encrypt_token
@@ -56,6 +57,8 @@ class MaxBotRuntime:
         self.repo = MenuRepository(session_factory)
         self.session_factory = session_factory
         self.marker: int | None = None
+        self.channel_recovery = None  # Injected only by the dedicated poller.
+        self._channel_recovery_next_tick = 0.0
         self._stop = asyncio.Event()
         self._user_channels: dict[str, str] = {}
         self._recent_update_keys: dict[str, float] = {}
@@ -108,11 +111,16 @@ class MaxBotRuntime:
         updates_failure_streak = 0
         while not self._stop.is_set():
             try:
+                await self._retry_pending_channel_connection()
                 updates, next_marker = await self.client.updates(self.marker)
                 updates_failure_streak = 0
                 for update in updates:
                     try:
                         await self.handle(update)
+                    except RecoveryStorageError:
+                        # Do not acknowledge this batch before its channel ID
+                        # has been stored. Other handlers remain idempotent.
+                        raise
                     except Exception as exc:
                         self._log_event_error(update, exc)
                 # Advance only after every update in this response has gone
@@ -2077,7 +2085,8 @@ class MaxBotRuntime:
                 result = await self._connect_primary_channel(channel_external_id, expected_owner_id=owner_id)
             except MaxApiError as exc:
                 logger.info("MAX_CHANNEL_RECHECK_API_ERROR status=%s", exc.status_code)
-        if result.get("status") in {"created", "updated", "duplicate"}:
+        if result.get("status") in SUCCESS:
+            await self._record_channel_recovery_result(channel_external_id, result)
             await self.client.send_message(owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.")
             await self._render(owner_id, "channels")
         else:
@@ -2088,15 +2097,73 @@ class MaxBotRuntime:
                 [[{"text": "🔄 Проверить подключение", "callback_data": "channel_recheck"}]],
             )
 
+    async def _record_channel_recovery_result(self, chat_id: str, result: dict) -> None:
+        if self.channel_recovery is not None:
+            try:
+                await self.channel_recovery.record_result(chat_id, result)
+            except RecoveryStorageError:
+                # The pending record was already persisted. Leaving it pending
+                # is safe: registration is verified and idempotent.
+                logger.exception("MAX_CHANNEL_RECOVERY_RESULT_STORE_FAILED")
+
+    async def _attempt_primary_channel_connection(self, chat_id: str, *, retry: bool = False) -> None:
+        result = {"status": "error", "reason": "verification_failed"}
+        try:
+            if retry:
+                result = await asyncio.wait_for(self._connect_primary_channel(chat_id), timeout=8)
+            else:
+                result = await self._connect_primary_channel(chat_id)
+            logger.info("MAX_CHANNEL_AUTO_CONNECT status=%s reason=%s", result.get("status"), result.get("reason"))
+        except MaxApiError as exc:
+            result = {"status": "error", "reason": f"max_api_{exc.status_code}"}
+            logger.info("MAX_CHANNEL_SYNC_API_ERROR status=%s", exc.status_code)
+        except asyncio.TimeoutError:
+            result = {"status": "error", "reason": "verification_timeout"}
+            logger.info("MAX_CHANNEL_RECOVERY_TIMEOUT")
+        except Exception:
+            logger.exception("MAX_CHANNEL_SYNC_FAILED")
+        await self._record_channel_recovery_result(chat_id, result)
+
+        async def notify():
+            if not retry and result.get("status") == "needs_admin":
+                await self.client.send_message(
+                    result["owner_user_id"],
+                    "⚠️ Бот добавлен, но не является администратором. "
+                    "Назначьте MAXIBOT администратором канала и нажмите «Проверить подключение».",
+                    [[{"text": "🔄 Проверить подключение", "callback_data": f"channel_admin_done:{chat_id}"}]],
+                )
+            elif result.get("status") in {"created", "updated"}:
+                owner_id = result["owner_user_id"]
+                await self.client.send_message(
+                    owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.",
+                )
+                await self._render(owner_id, "channels")
+        try:
+            if retry:
+                await asyncio.wait_for(notify(), timeout=3)
+            else:
+                await notify()
+        except Exception:
+            # A failed notification must not change the registration result.
+            logger.exception("MAX_CHANNEL_CONNECTION_NOTIFICATION_FAILED")
+
+    async def _retry_pending_channel_connection(self) -> None:
+        # One bounded attempt per tick, in the existing single polling loop.
+        # No competing MAX /updates consumer or parallel channel mutation.
+        if self.channel_recovery is None or time.monotonic() < self._channel_recovery_next_tick:
+            return
+        self._channel_recovery_next_tick = time.monotonic() + 10
+        try:
+            chat_id = await self.channel_recovery.due()
+            if chat_id:
+                logger.info("MAX_CHANNEL_RECOVERY_RETRY chat_id=%s", chat_id)
+                await self._attempt_primary_channel_connection(chat_id, retry=True)
+        except RecoveryStorageError:
+            logger.exception("MAX_CHANNEL_RECOVERY_STORAGE_FAILED")
+
     async def _bot_added(self, update: MaxUpdate):
         if not update.chat_id or update.bot_connection_id:
             return
-        logger.warning(
-            "BOT_ADDED_CHAT_DISCOVERY chat_id=%s initiator_present=%s pending_inbox=%s",
-            update.chat_id,
-            bool(update.user_id),
-            bool(await self.repo.pending_inbox_channel(update.user_id)) if update.user_id else False,
-        )
         raw = update.raw or {}
         nested_chat = raw.get("chat") if isinstance(raw.get("chat"), dict) else {}
         is_channel_event = bool(
@@ -2106,6 +2173,19 @@ class MaxBotRuntime:
             or nested_chat.get("type") == "channel"
             or nested_chat.get("chat_type") == "channel"
         )
+        if self.channel_recovery is not None:
+            if is_channel_event and update.update_type == "bot_added":
+                # Persist the ID before any MAX metadata/permission request.
+                await self.channel_recovery.remember(update.chat_id)
+            elif update.update_type == "bot_removed":
+                # Stop recovery even if the removal omitted its channel flag.
+                await self.channel_recovery.remove(update.chat_id)
+        logger.warning(
+            "BOT_ADDED_CHAT_DISCOVERY chat_id=%s initiator_present=%s pending_inbox=%s",
+            update.chat_id,
+            bool(update.user_id),
+            bool(await self.repo.pending_inbox_channel(update.user_id)) if update.user_id and not is_channel_event else False,
+        )
         if is_channel_event:
             if update.update_type == "bot_removed":
                 await self.repo.mark_max_channel_removed(update.chat_id, update.user_id)
@@ -2113,26 +2193,7 @@ class MaxBotRuntime:
                 return
             if update.update_type != "bot_added":
                 return
-            try:
-                result = await self._connect_primary_channel(update.chat_id)
-                logger.info("MAX_CHANNEL_AUTO_CONNECT status=%s reason=%s", result.get("status"), result.get("reason"))
-                if result.get("status") == "needs_admin":
-                    await self.client.send_message(
-                        result["owner_user_id"],
-                        "⚠️ Бот добавлен, но не является администратором. "
-                        "Назначьте MAXIBOT администратором канала и нажмите «Проверить подключение».",
-                        [[{"text": "🔄 Проверить подключение", "callback_data": f"channel_admin_done:{update.chat_id}"}]],
-                    )
-                elif result.get("status") in {"created", "updated"}:
-                    owner_id = result["owner_user_id"]
-                    await self.client.send_message(
-                        owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.",
-                    )
-                    await self._render(owner_id, "channels")
-            except MaxApiError as exc:
-                logger.info("MAX_CHANNEL_SYNC_API_ERROR status=%s", exc.status_code)
-            except Exception:
-                logger.exception("MAX_CHANNEL_SYNC_FAILED")
+            await self._attempt_primary_channel_connection(update.chat_id)
             return
         initiator = update.user_id
         if update.update_type in {"bot_removed", "dialog_removed", "bot_stopped"}:

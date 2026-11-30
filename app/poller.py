@@ -10,7 +10,11 @@ import logging
 import os
 import socket
 
+from redis.asyncio import Redis
+
 from app.bot.runtime import MaxBotRuntime
+from app.bot.channel_connection_recovery import ChannelConnectionRecovery
+from app.core.config import settings
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
 from app.integrations.max_client import RealMaxClient
@@ -31,6 +35,8 @@ async def main() -> None:
         await conn.run_sync(Base.metadata.create_all)
     client = RealMaxClient()
     runtime = MaxBotRuntime(client, SessionLocal)
+    recovery_redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
+    runtime.channel_recovery = ChannelConnectionRecovery(recovery_redis)
     async def outcome_loop():
         while True:
             try:
@@ -114,6 +120,7 @@ async def main() -> None:
             await metrica_status_task
         await runtime.stop()
         await client.close()
+        await recovery_redis.aclose()
 
 
 if __name__ == "__main__":
