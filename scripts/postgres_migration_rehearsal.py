@@ -113,7 +113,7 @@ def main() -> int:
 
         alembic(BASELINE)
         schema_contract = json.loads(
-            (REPO_ROOT / "docs/release/migration-risk-contract.json").read_text(encoding="utf-8")
+            (REPO_ROOT / "docs/release/migration-risk-contract-0099.json").read_text(encoding="utf-8")
         )["schema"]
         validate_catalog_snapshot(engine, schema_contract, "source")
         from app.db.models import Admin, Channel, LandingPage, TrafficMembership, TrafficVisit, uid

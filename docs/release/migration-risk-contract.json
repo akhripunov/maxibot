@@ -1,96 +1,241 @@
 {
   "version": 1,
-  "task": "ME-57",
+  "task": "ME-71",
   "owner_authorization": {
     "status": "OWNER_AUTHORIZED",
-    "reference": "ME-57: Metrica Reconciliation V1 + Migration 0099",
+    "reference": "ME-71: owner explicitly requested PostgreSQL journal implementation and production release on 2026-11-30",
     "risk_category": "additive_schema_forward_only"
   },
-  "source_application_sha": "eda64bd2d0118009853e4e06f0a9c888ad19fd5a",
-  "source_revision": "0098_durable_autopilot_execution_claim_v1",
-  "target_revision": "0099_metrica_upload_reconciliation_v1",
+  "source_application_sha": "0b5f88b870b2c4ef5bda8f8f32e8c682c2625abf",
+  "source_revision": "0099_metrica_upload_reconciliation_v1",
+  "target_revision": "0100_channel_connection_journal",
   "migration_paths": [
-    "alembic/versions/0099_metrica_upload_reconciliation_v1.py"
+    "alembic/versions/0100_channel_connection_journal.py"
   ],
   "approved_paths": [
-    ".github/actionlint.yaml",
-    ".github/workflows/maxibot-native-release.yml",
-    "alembic/versions/0099_metrica_upload_reconciliation_v1.py",
+    "alembic/versions/0100_channel_connection_journal.py",
+    "app/bot/channel_connection_journal.py",
     "app/bot/menu.py",
+    "app/bot/runtime.py",
     "app/db/models.py",
-    "app/integrations/yandex_metrica.py",
-    "app/traffic/metrica_upload_tracker.py",
-    "docs/release/metrica-0099-risk-contract.md",
+    "app/poller.py",
+    "docs/channel-connection-recovery.md",
+    "docs/release/migration-risk-contract-0099.json",
     "docs/release/migration-risk-contract.json",
-    "scripts/migration_release_contract.py",
+    "scripts/postgres_channel_journal_rehearsal.py",
     "scripts/postgres_migration_rehearsal.py",
-    "scripts/verify_migration_schema_contract.py",
-    "tests/release/test_kamal_release_workflow.py",
-    "tests/test_metrica_upload_tracker_reconciliation.py",
-    "tests/test_migration_release_contract.py",
-    "tests/test_native_build_boundary.py",
-    "tests/test_postgres_migration_rehearsal.py",
-    "tests/test_release_finalization.py",
-    "tests/test_release_prod_tooling.py",
-    "tests/test_yandex_metrica_upload_status_logging.py"
+    "tests/test_channel_connection_journal.py"
   ],
-  "rehearsal_script": "scripts/postgres_migration_rehearsal.py",
+  "rehearsal_script": "scripts/postgres_channel_journal_rehearsal.py",
   "frozen_paths": [
-    "alembic/versions/0099_metrica_upload_reconciliation_v1.py",
-    "app/bot/menu.py",
-    "app/db/models.py",
-    "app/integrations/yandex_metrica.py",
-    "app/traffic/metrica_upload_tracker.py"
+    "alembic/versions/0100_channel_connection_journal.py",
+    "app/db/models.py"
   ],
   "preserved_tables": [
+    "admins",
+    "channels",
+    "channel_slug_registry",
     "offline_conversion_queue"
   ],
   "schema": {
     "source": {
       "required_columns": [
-        {"table": "offline_conversion_queue", "name": "id", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "visit_id", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "membership_id", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "target", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "goal", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "conversion_datetime", "data_type": "timestamp with time zone"},
-        {"table": "offline_conversion_queue", "name": "status", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "attempts", "data_type": "integer"},
-        {"table": "offline_conversion_queue", "name": "created_at", "data_type": "timestamp with time zone"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_id", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_status", "data_type": "character varying"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_checked_at", "data_type": "timestamp with time zone"}
+        {
+          "table": "admins",
+          "name": "id",
+          "data_type": "character varying"
+        },
+        {
+          "table": "channels",
+          "name": "id",
+          "data_type": "character varying"
+        }
       ],
       "absent_columns": [
-        {"table": "offline_conversion_queue", "name": "metrica_upload_counter_id"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_observation_started_at"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_check_attempts"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_next_check_at"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_check_error"},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_recovered_at"}
+        {
+          "table": "channel_connection_journal",
+          "name": "id"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "created_at"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "actor_id"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "owner_id"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "chat_id"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "channel_title"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "event"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "status"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "reason"
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "bot_is_admin"
+        }
       ],
-      "absent_indexes": [],
-      "absent_constraints": [],
-      "recoverable_indexes": [{"table": "offline_conversion_queue", "name": "ix_offline_conversion_queue_metrica_poll"}]
+      "absent_indexes": [
+        "ix_channel_connection_journal_time",
+        "ix_channel_connection_journal_actor",
+        "ix_channel_connection_journal_owner",
+        "ix_channel_connection_journal_chat",
+        "channel_connection_journal_pkey"
+      ],
+      "absent_constraints": [
+        "channel_connection_journal_pkey"
+      ]
     },
     "target": {
       "columns": [
-        {"table": "offline_conversion_queue", "name": "metrica_upload_counter_id", "data_type": "character varying", "max_length": 32, "nullable": true},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_observation_started_at", "data_type": "timestamp with time zone", "nullable": true},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_check_attempts", "data_type": "integer", "nullable": false, "default_any": ["0", "0::integer"]},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_next_check_at", "data_type": "timestamp with time zone", "nullable": true},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_check_error", "data_type": "character varying", "max_length": 64, "nullable": true},
-        {"table": "offline_conversion_queue", "name": "metrica_upload_recovered_at", "data_type": "timestamp with time zone", "nullable": true}
+        {
+          "table": "channel_connection_journal",
+          "name": "id",
+          "data_type": "character varying",
+          "nullable": false,
+          "max_length": 36
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "created_at",
+          "data_type": "timestamp with time zone",
+          "nullable": false
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "actor_id",
+          "data_type": "character varying",
+          "nullable": true,
+          "max_length": 32
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "owner_id",
+          "data_type": "character varying",
+          "nullable": true,
+          "max_length": 32
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "chat_id",
+          "data_type": "character varying",
+          "nullable": true,
+          "max_length": 32
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "channel_title",
+          "data_type": "character varying",
+          "nullable": true,
+          "max_length": 255
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "event",
+          "data_type": "character varying",
+          "nullable": false,
+          "max_length": 48
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "status",
+          "data_type": "character varying",
+          "nullable": false,
+          "max_length": 32
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "reason",
+          "data_type": "character varying",
+          "nullable": true,
+          "max_length": 64
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "bot_is_admin",
+          "data_type": "boolean",
+          "nullable": true
+        }
       ],
       "indexes": [
-        {"table": "offline_conversion_queue", "name": "ix_offline_conversion_queue_metrica_poll", "definition": "CREATE INDEX ix_offline_conversion_queue_metrica_poll ON public.offline_conversion_queue USING btree (status, metrica_upload_next_check_at)", "method": "btree", "unique": false, "valid": true, "ready": true}
+        {
+          "table": "channel_connection_journal",
+          "name": "ix_channel_connection_journal_time",
+          "definition": "CREATE INDEX ix_channel_connection_journal_time ON public.channel_connection_journal USING btree (created_at, id)",
+          "method": "btree",
+          "unique": false,
+          "valid": true,
+          "ready": true
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "ix_channel_connection_journal_actor",
+          "definition": "CREATE INDEX ix_channel_connection_journal_actor ON public.channel_connection_journal USING btree (actor_id, created_at)",
+          "method": "btree",
+          "unique": false,
+          "valid": true,
+          "ready": true
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "ix_channel_connection_journal_owner",
+          "definition": "CREATE INDEX ix_channel_connection_journal_owner ON public.channel_connection_journal USING btree (owner_id, created_at)",
+          "method": "btree",
+          "unique": false,
+          "valid": true,
+          "ready": true
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "ix_channel_connection_journal_chat",
+          "definition": "CREATE INDEX ix_channel_connection_journal_chat ON public.channel_connection_journal USING btree (chat_id, created_at)",
+          "method": "btree",
+          "unique": false,
+          "valid": true,
+          "ready": true
+        },
+        {
+          "table": "channel_connection_journal",
+          "name": "channel_connection_journal_pkey",
+          "definition": "CREATE UNIQUE INDEX channel_connection_journal_pkey ON public.channel_connection_journal USING btree (id)",
+          "method": "btree",
+          "unique": true,
+          "valid": true,
+          "ready": true
+        }
       ],
-      "constraints": []
+      "constraints": [
+        {
+          "table": "channel_connection_journal",
+          "name": "channel_connection_journal_pkey",
+          "type": "p",
+          "definition": "PRIMARY KEY (id)",
+          "validated": true
+        }
+      ]
     }
   },
   "resume_allowed": true,
   "recovery": {
     "database": "forward_only",
-    "application_rollback_sha": "eda64bd2d0118009853e4e06f0a9c888ad19fd5a"
+    "application_rollback_sha": "0b5f88b870b2c4ef5bda8f8f32e8c682c2625abf"
   }
 }

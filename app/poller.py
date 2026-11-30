@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 
 from app.bot.runtime import MaxBotRuntime
 from app.bot.channel_connection_recovery import ChannelConnectionRecovery
+from app.bot.channel_connection_journal import ChannelConnectionJournal
 from app.core.config import settings
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
@@ -37,6 +38,7 @@ async def main() -> None:
     runtime = MaxBotRuntime(client, SessionLocal)
     recovery_redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
     runtime.channel_recovery = ChannelConnectionRecovery(recovery_redis)
+    runtime.connection_journal = ChannelConnectionJournal(SessionLocal)
     async def outcome_loop():
         while True:
             try:
