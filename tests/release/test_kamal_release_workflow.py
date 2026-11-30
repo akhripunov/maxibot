@@ -257,7 +257,10 @@ def test_kamal_deploy_uses_runtime_baseline_and_scoped_0099_backup_restore_witho
     assert 'bash scripts/frozen_path_guard.sh --base "$baseline_sha" --head "$CANDIDATE_SHA"' in baseline
     assert "--owner-approved-task ME-53" not in baseline
     assert "candidate_python()" in baseline
-    assert 'docker run --rm --network none' in baseline
+    assert 'docker run --rm --network none -i' in baseline
+    assert 'migration_diff="$(git diff --name-only "$baseline_sha" "$CANDIDATE_SHA")"' in baseline
+    assert '--paths-stdin' in baseline
+    assert 'candidate_python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER"' in baseline
     assert '--mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly' in baseline
     assert '--workdir /workspace --entrypoint python "$IMAGE_REF" "$@"' in baseline
     assert 'candidate_python scripts/verify_migration_schema_contract.py --print-query' in baseline
@@ -267,7 +270,7 @@ def test_kamal_deploy_uses_runtime_baseline_and_scoped_0099_backup_restore_witho
 
     migration_apply = next(step for step in steps if step.get("name") == "Apply or forward-resume the exact contract target from the immutable candidate image")["run"]
     assert "candidate_python()" in migration_apply
-    assert 'docker run --rm --network none' in migration_apply
+    assert 'docker run --rm --network none -i' in migration_apply
     assert 'candidate_python scripts/verify_migration_schema_contract.py --print-query' in migration_apply
     assert 'candidate_python scripts/verify_migration_schema_contract.py --contract-b64' in migration_apply
     assert '| python scripts/verify_migration_schema_contract.py' not in migration_apply
@@ -806,3 +809,28 @@ def test_failed_remote_migration_emits_only_safe_failure_codes(tmp_path):
     assert result.returncode == 0
     assert result.stdout.strip() == "MIGRATION_APPLY=FAIL:remote-command-exit"
     assert secret not in result.stdout
+
+
+def test_apply_preserved_counts_match_every_contract_table_and_queue_count():
+    import json
+    import re
+    import subprocess
+    workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    migration = next(step["run"] for step in workflow["jobs"]["deploy"]["steps"]
+                     if step.get("name") == "Apply or forward-resume the exact contract target from the immutable candidate image")
+    line = next(line.strip() for line in migration.splitlines() if "python3 -c" in line and "preserved-table-contract-mismatch" in line)
+    code = re.search(r"python3 -c '([^']+)'", line).group(1)
+    names = ["admins", "channels", "channel_slug_registry", "offline_conversion_queue"]
+    counts = "admins|2\nchannels|1\nchannel_slug_registry|1\noffline_conversion_queue|5\n"
+    cases = [
+        (names, counts, "5", True),
+        (["offline_conversion_queue"], "offline_conversion_queue|5\n", "5", True),
+        (names, counts, "6", False),
+        (names, counts.replace("channels|1\n", ""), "5", False),
+        (names, counts + "admins|2\n", "5", False),
+        (names, counts.replace("admins|2", "admins|bad"), "5", False),
+    ]
+    for tables, payload, queue_rows, ok in cases:
+        result = subprocess.run(["python3", "-c", code, json.dumps(tables), queue_rows],
+                                input=payload, text=True, capture_output=True)
+        assert (result.returncode == 0) is ok

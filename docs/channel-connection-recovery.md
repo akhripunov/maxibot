@@ -67,3 +67,19 @@ The private owner-only command `/connection_log <title>` searches known titles;
 No user-level or provider writes. The existing daily-report loop prunes rows
 older than 90 days in batches of 1000; no extra poller. No historical backfill:
 an absent channel identity cannot be fabricated from old user clicks.
+
+
+### Migration verifier transport correction (ME-71)
+
+Production run 46369873891 failed before backup or Apply: the host verified
+the baseline Git commit, but Git diff inside the isolated candidate image
+returned exit 1. The exact host Git diff is now streamed through stdin to
+the same contract evaluator; CI still independently computes its diff from
+Git. Both network-isolated, read-only candidate Python helpers keep stdin
+open, and the existing owner-main-publication check uses candidate Python
+rather than assuming host Alembic dependencies. No migration, schema,
+backup/restore, authorization, frozen-path, or runtime gate was removed.
+
+The Apply preflight also validates every table/count from the exact restored
+backup contract (including the existing offline-conversion count guard),
+not only the historical single-table list.
