@@ -79,3 +79,7 @@ Git. Both network-isolated, read-only candidate Python helpers keep stdin
 open, and the existing owner-main-publication check uses candidate Python
 rather than assuming host Alembic dependencies. No migration, schema,
 backup/restore, authorization, frozen-path, or runtime gate was removed.
+
+The Apply preflight also validates every table/count from the exact restored
+backup contract (including the existing offline-conversion count guard),
+not only the historical single-table list.
