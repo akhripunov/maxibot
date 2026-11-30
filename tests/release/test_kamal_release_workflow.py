@@ -806,3 +806,47 @@ def test_failed_remote_migration_emits_only_safe_failure_codes(tmp_path):
     assert result.returncode == 0
     assert result.stdout.strip() == "MIGRATION_APPLY=FAIL:remote-command-exit"
     assert secret not in result.stdout
+
+
+def test_migration_tooling_boundary_is_rehearsed_in_built_image_before_deploy():
+    workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    preflight = next(step for step in workflow["jobs"]["build"]["steps"]
+                     if step.get("name") == "Verify migration contract tooling inside the exact built image")
+    assert preflight["if"] == "needs.tests.outputs.migration_required == 'true'"
+    assert preflight["env"]["IMAGE_DIGEST"] == "${{ steps.image.outputs.digest }}"
+    assert 'docker pull "$IMAGE_REF"' in preflight["run"]
+    assert "MIGRATION_IMMUTABLE_IMAGE_TOOLING=PASS" in preflight["run"]
+    assert "--snapshot-stdin --mode source" in preflight["run"]
+    assert "--snapshot-stdin --mode target" in preflight["run"]
+    deploy_steps = workflow["jobs"]["deploy"]["steps"]
+    baseline = next(step["run"] for step in deploy_steps if step.get("id") == "baseline")
+    apply = next(step["run"] for step in deploy_steps
+                 if step.get("name") == "Apply or forward-resume the exact contract target from the immutable candidate image")
+    helpers = [re.search(r"candidate_python\(\) \{.*?^\}", source, re.M | re.S).group(0)
+               for source in (preflight["run"], baseline, apply)]
+    assert len(set(helpers)) == 1
+    assert "--network none -i" in helpers[0]
+    assert "GIT_CONFIG_KEY_0=safe.directory" in helpers[0]
+    assert "GIT_CONFIG_VALUE_0=/workspace" in helpers[0]
+    assert 'candidate_python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER"' in baseline
+
+
+@pytest.mark.parametrize("counts,expected_queue,valid", [
+    ("admins|10\nchannels|5\nchannel_slug_registry|6\noffline_conversion_queue|23", "23", True),
+    ("offline_conversion_queue|23", "23", False),
+    ("admins|10\nchannels|5\nchannel_slug_registry|6\noffline_conversion_queue|24", "23", False),
+    ("admins|10\nchannels|5\nchannels|6\noffline_conversion_queue|23", "23", False),
+    ("admins|10\nchannels|five\nchannel_slug_registry|6\noffline_conversion_queue|23", "23", False),
+    ("admins|10\nchannels|5\nchannel_slug_registry|6\noffline_conversion_queue|23|extra", "23", False),
+])
+def test_apply_preserved_counts_accepts_exact_multi_table_contract(counts, expected_queue, valid):
+    import base64
+    workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    apply = next(step["run"] for step in workflow["jobs"]["deploy"]["steps"]
+                 if step.get("name") == "Apply or forward-resume the exact contract target from the immutable candidate image")
+    helper = re.search(r"validate_preserved_counts\(\) \{.*?^\}", apply, re.M | re.S).group(0)
+    encoded_tables = base64.b64encode(json.dumps(["admins", "channels", "channel_slug_registry", "offline_conversion_queue"]).encode()).decode()
+    encoded_counts = base64.b64encode(counts.encode()).decode()
+    result = subprocess.run(["bash", "-c", helper + '\nvalidate_preserved_counts "$@"', "_",
+                             encoded_tables, encoded_counts, expected_queue], capture_output=True, text=True)
+    assert (result.returncode == 0) is valid, result.stderr

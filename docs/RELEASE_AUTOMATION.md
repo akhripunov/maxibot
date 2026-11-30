@@ -118,3 +118,18 @@ exact run/ref/deployment and reconcile live runtime; never blindly repeat it.
 Record exact SHA, run IDs, image digest, migration state, Kamal result, Runtime
 Verify and any separate user/device smoke in the existing Release Journal and
 Release Queue. Keep credentials and personal data out of logs and Linear.
+
+
+### Migration candidate-image boundary (ME-71)
+
+Before the production job starts, migration builds now execute the actual
+immutable GHCR image against the validated Git checkout. The isolated helper
+uses a read-only bind mount, no network, stdin forwarding and a single scoped
+Git safe.directory entry for /workspace (never a global wildcard). Source and
+target catalog fixtures exercise the streamed schema-verifier boundary; the
+separate real PostgreSQL rehearsal is still mandatory. Owner publication is
+verified using the candidate's dependencies. Restored table counts are checked
+against the entire declared ordered migration table list, with the existing
+offline conversion queue count invariant preserved. No changes to production
+SSH, backup/restore, migration, frozen or runtime gates are authorized by
+this tooling correction.

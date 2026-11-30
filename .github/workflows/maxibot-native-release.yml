@@ -45,6 +45,10 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      migration_required: ${{ steps.migration_contract.outputs.migration_required }}
+      migration_validation_base: ${{ steps.migration_contract.outputs.validation_base_sha }}
+      migration_source_revision: ${{ steps.migration_contract.outputs.source_revision }}
     services:
       postgres:
         image: postgres:16.6
@@ -299,6 +303,42 @@ jobs:
             echo 'MAXIBOT_GHCR_DIGEST_PLATFORM=PASS'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify migration contract tooling inside the exact built image
+        if: needs.tests.outputs.migration_required == 'true'
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          VALIDATION_BASE: ${{ needs.tests.outputs.migration_validation_base }}
+          SOURCE_REVISION: ${{ needs.tests.outputs.migration_source_revision }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$VALIDATION_BASE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_REVISION" =~ ^[A-Za-z0-9_]{1,64}$ ]]
+          IMAGE_REF="ghcr.io/akhripunov/maxibot-vps-api@$IMAGE_DIGEST"
+          docker pull "$IMAGE_REF" >/dev/null
+          test "$(docker image inspect "$IMAGE_REF" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$CANDIDATE_SHA"
+          candidate_python() {
+            docker run --rm --network none -i \
+              -e PYTHONDONTWRITEBYTECODE=1 \
+              -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
+              --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
+              --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
+          }
+          result="$(candidate_python scripts/migration_release_contract.py --base-sha "$VALIDATION_BASE" --head-sha "$CANDIDATE_SHA" --database-head "$SOURCE_REVISION")"
+          jq -e '.migration_required == true and .migration_resume == false' <<< "$result" >/dev/null
+          candidate_python - refs/heads/main owner owner <<'PY'
+          import sys
+          from scripts.migration_release_contract import validate_owner_main_publication
+          validate_owner_main_publication(*sys.argv[1:])
+          PY
+          # Use contract-derived catalog fixtures to exercise the same stdin
+          # boundary as production; actual PostgreSQL was tested in rehearsal.
+          schema_b64="$(jq -c '.schema' <<< "$result" | base64 -w0)"
+          jq -c '{columns:.schema.source.required_columns,indexes:[],constraints:[]}' <<< "$result" |
+            candidate_python scripts/verify_migration_schema_contract.py --contract-b64 "$schema_b64" --snapshot-stdin --mode source
+          jq -c '{columns:[.schema.target.columns[] | . + {default:(.default_any[0] // null)}],indexes:.schema.target.indexes,constraints:.schema.target.constraints}' <<< "$result" |
+            candidate_python scripts/verify_migration_schema_contract.py --contract-b64 "$schema_b64" --snapshot-stdin --mode target
+          echo 'MIGRATION_IMMUTABLE_IMAGE_TOOLING=PASS' >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
     if: >-
       always() &&
@@ -453,7 +493,9 @@ jobs:
           echo "PRODUCTION_SSH=$RUNNER_TEMP/ssh/id_ed25519" >> "$GITHUB_ENV"
           echo "PRODUCTION_KNOWN_HOSTS_FILE=$RUNNER_TEMP/ssh/known_hosts" >> "$GITHUB_ENV"
           candidate_python() {
-            docker run --rm --network none \
+            docker run --rm --network none -i \
+              -e PYTHONDONTWRITEBYTECODE=1 \
+              -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
               --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
               --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
           }
@@ -576,7 +618,7 @@ jobs:
             migration_source="$(jq -r '.source_revision // empty' <<< "$migration_contract")"
             migration_target="$(jq -r '.target_revision // empty' <<< "$migration_contract")"
             if [[ "$migration_required" == true && "$RELEASE_OPERATION" != rollback ]]; then
-              python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER" <<'PY' || fail 'production migration requires owner publication on protected main'
+              candidate_python - "$GITHUB_REF" "$GITHUB_ACTOR" "$GITHUB_REPOSITORY_OWNER" <<'PY' || fail 'production migration requires owner publication on protected main'
           import sys
           from scripts.migration_release_contract import validate_owner_main_publication
           validate_owner_main_publication(*sys.argv[1:])
@@ -1003,8 +1045,11 @@ jobs:
           [[ "$EXPECTED_DATABASE_HEAD" == "$MIGRATION_SOURCE" || "$EXPECTED_DATABASE_HEAD" == "$MIGRATION_TARGET" ]]
           [[ "$MIGRATION_RESUME" == true || "$MIGRATION_RESUME" == false ]]
           schema_contract_b64="$(jq -c '.schema' <<< "$MIGRATION_CONTRACT_JSON" | base64 -w0)"
+          preserved_tables_b64="$(jq -ce '.preserved_tables | select(type == "array" and length > 0)' <<< "$MIGRATION_CONTRACT_JSON" | base64 -w0)"
           candidate_python() {
-            docker run --rm --network none \
+            docker run --rm --network none -i \
+              -e PYTHONDONTWRITEBYTECODE=1 \
+              -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
               --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
               --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
           }
@@ -1038,7 +1083,7 @@ jobs:
           export DOCKER_CONFIG="$docker_config"
           printf '%s\n' "$registry_token" | docker login ghcr.io --username akhripunov --password-stdin >/dev/null 2>&1 || fail registry-login
           unset registry_token
-          sha="$1"; image_ref="$2"; expected_rows="$3"; expected_backup="$4"; backup_sha="$5"; expected_db_id="$6"; expected_db_volume="$7"; expected_prod_sha="$8"; expected_db_head="$9"; migration_resume="${10}"; migration_source="${11}"; migration_target="${12}"; expected_preserved_counts_b64="${13}"; schema_query_b64="${14}"
+          sha="$1"; image_ref="$2"; expected_rows="$3"; expected_backup="$4"; backup_sha="$5"; expected_db_id="$6"; expected_db_volume="$7"; expected_prod_sha="$8"; expected_db_head="$9"; migration_resume="${10}"; migration_source="${11}"; migration_target="${12}"; expected_preserved_counts_b64="${13}"; schema_query_b64="${14}"; expected_preserved_tables_b64="${15}"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail candidate-sha-format
           [[ "$image_ref" =~ ^ghcr\.io/akhripunov/maxibot-vps-api@sha256:[0-9a-f]{64}$ ]] || fail immutable-image-reference
           [[ "$expected_rows" =~ ^[0-9]+$ ]] || fail backup-row-count-format
@@ -1068,8 +1113,28 @@ jobs:
           [[ "$live_db_head" == "$expected_db_head" ]] || fail database-head-drift
           queue_rows_before="$(docker exec "$db" psql -X -U maxibot -d maxibot -At -v ON_ERROR_STOP=1 -c 'select count(*) from offline_conversion_queue')" || fail queue-row-count-read
           [[ "$queue_rows_before" =~ ^[0-9]+$ ]] || fail queue-row-count-format
-          preserved_counts_from_contract="$(printf '%s' "$expected_preserved_counts_b64" | base64 -d)" || fail preserved-table-contract-decode
-          [[ "$preserved_counts_from_contract" == "offline_conversion_queue|$expected_rows" ]] || fail preserved-table-contract-mismatch
+          # Validate all declared restored table counts, not just the historical queue.
+          validate_preserved_counts() {
+            local encoded_tables="$1" encoded_counts="$2" expected_queue="$3"
+            local tables_json table_list counts index table count extra queue_verified=0
+            local -a declared observed
+            tables_json="$(printf '%s' "$encoded_tables" | base64 -d)" || return 1
+            table_list="$(python3 -c 'import json,re,sys; x=json.loads(sys.argv[1]); assert isinstance(x,list) and x and all(isinstance(v,str) and re.fullmatch(r"[a-z_][a-z0-9_]*",v) for v in x) and len(x)==len(set(x)); print("\n".join(x))' "$tables_json")" || return 1
+            counts="$(printf '%s' "$encoded_counts" | base64 -d)" || return 1
+            mapfile -t declared <<< "$table_list"
+            mapfile -t observed <<< "$counts"
+            [[ "${#declared[@]}" == "${#observed[@]}" ]] || return 1
+            for index in "${!declared[@]}"; do
+              IFS='|' read -r table count extra <<< "${observed[$index]}"
+              [[ "$table" == "${declared[$index]}" && "$count" =~ ^[0-9]+$ && "${observed[$index]}" == "$table|$count" ]] || return 1
+              if [[ "$table" == offline_conversion_queue ]]; then
+                [[ "$count" == "$expected_queue" ]] || return 1
+                queue_verified=1
+              fi
+            done
+            [[ "$queue_verified" == 1 ]]
+          }
+          validate_preserved_counts "$expected_preserved_tables_b64" "$expected_preserved_counts_b64" "$expected_rows" || fail preserved-table-contract-mismatch
           queue_rows_non_decreasing() {
             [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]] || return 2
             (( $2 >= $1 ))
@@ -1103,7 +1168,7 @@ jobs:
           remote_stdout="$RUNNER_TEMP/migration-apply.stdout"
           remote_stderr="$RUNNER_TEMP/migration-apply.stderr"
           set +e
-          printf '%s\n' "$KAMAL_REGISTRY_PASSWORD" | ssh -i "$PRODUCTION_SSH" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PRODUCTION_KNOWN_HOSTS_FILE" "root@$PRODUCTION_HOST" "bash /tmp/maxibot-migration-apply-$GITHUB_RUN_ID.sh '$CANDIDATE_SHA' '$IMAGE_REF' '$BACKUP_QUEUE_ROWS' '$BACKUP_PATH' '$BACKUP_SHA' '$EXPECTED_DB_ID' '$EXPECTED_DB_VOLUME' '$EXPECTED_PRODUCTION_SHA' '$EXPECTED_DATABASE_HEAD' '$MIGRATION_RESUME' '$MIGRATION_SOURCE' '$MIGRATION_TARGET' '$BACKUP_PRESERVED_COUNTS' '$schema_query_b64'" > "$remote_stdout" 2> "$remote_stderr"
+          printf '%s\n' "$KAMAL_REGISTRY_PASSWORD" | ssh -i "$PRODUCTION_SSH" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PRODUCTION_KNOWN_HOSTS_FILE" "root@$PRODUCTION_HOST" "bash /tmp/maxibot-migration-apply-$GITHUB_RUN_ID.sh '$CANDIDATE_SHA' '$IMAGE_REF' '$BACKUP_QUEUE_ROWS' '$BACKUP_PATH' '$BACKUP_SHA' '$EXPECTED_DB_ID' '$EXPECTED_DB_VOLUME' '$EXPECTED_PRODUCTION_SHA' '$EXPECTED_DATABASE_HEAD' '$MIGRATION_RESUME' '$MIGRATION_SOURCE' '$MIGRATION_TARGET' '$BACKUP_PRESERVED_COUNTS' '$schema_query_b64' '$preserved_tables_b64'" > "$remote_stdout" 2> "$remote_stderr"
           remote_status=$?
           set -e
           rm -f "$remote_script"
