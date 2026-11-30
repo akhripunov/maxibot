@@ -156,3 +156,15 @@ async def test_polling_does_not_advance_marker_when_recovery_storage_fails(setup
     heartbeat.assert_not_called()
     assert runtime.marker == 7
     await runtime.stop()
+
+
+async def test_transient_403_notifies_observed_initiator_without_claiming_ownership(setup):
+    _, _, queue, client, runtime = setup
+    event = MaxUpdate(update_type="bot_added", chat_id="-404", user_id="101", raw={"is_channel": True})
+    await runtime.handle(event)
+    recipient, text, buttons = client.send_message.await_args.args
+    assert recipient == "101" and "пока не подтвердил" in text
+    assert "Test channel" not in text
+    assert buttons[0][0]["callback_data"] == "channel_recheck"
+    assert (await queue._get("-404"))["status"] == "pending"
+    runtime.repo.connect_channel_from_bot_added.assert_not_awaited()

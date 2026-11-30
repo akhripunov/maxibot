@@ -6,11 +6,11 @@ import pytest
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.bot.channel_connection_journal import ChannelConnectionJournal, journal_page, parse_screen, render_journal_page, search_channel_titles
+from app.bot.channel_connection_journal import ChannelConnectionJournal, journal_page, parse_screen, render_journal_page, search_channel_titles, recent_recheck_candidates
 from app.bot.channel_connection_recovery import RecoveryStorageError
 from app.bot.runtime import MaxBotRuntime
 from app.bot.menu import render_screen
-from app.db.models import Admin, Base, ChannelConnectionJournalEvent as Event
+from app.db.models import Admin, Base, ChannelConnectionJournalEvent as Event, ChannelSlugRegistry
 from app.integrations.max_client import MaxApiError, MaxMessage, MaxUpdate
 
 
@@ -154,3 +154,70 @@ async def test_private_search_command_rejects_non_owner_and_renders_owner_histor
     event.message.text = "/connection_log chat -404"
     await runtime._message(event)
     runtime._render.assert_awaited_once_with("101", "owner_connect_log:chat:-404:0")
+
+
+async def test_recheck_resolves_only_recent_exact_associations(journal):
+    audit, sessions = journal
+    await audit.record("bot_added", actor_id=101, chat_id=-404)
+    await audit.record("bot_added", actor_id=202, chat_id=-505)
+    await audit.record("manual_check_started", actor_id=101, chat_id=-606)
+    await audit.record("bot_added", actor_id=101, chat_id=-707)
+    await audit.record("bot_removed", actor_id=202, chat_id=-707, status="removed")
+    await audit.record("bot_added_unclassified", actor_id=101, chat_id=-909)
+    async with sessions() as db:
+        db.add(ChannelSlugRegistry(max_channel_external_id="-909", public_slug="disconnected",
+                                   disconnected_at=datetime.now(timezone.utc)))
+        db.add(Event(actor_id="101", chat_id="-808", event="bot_added", status="observed",
+                     created_at=datetime.now(timezone.utc)-timedelta(days=2)))
+        await db.commit()
+        assert await recent_recheck_candidates(db, "101") == ["-404"]
+        assert await recent_recheck_candidates(db, "202") == ["-505"]
+        assert await recent_recheck_candidates(db, "303") == []
+
+
+async def test_recheck_button_uses_known_candidate_and_still_requires_verified_owner(journal):
+    audit, sessions = journal
+    await audit.record("bot_added", actor_id=101, chat_id=-404)
+    client = SimpleNamespace(
+        get_chat=AsyncMock(return_value={"type": "channel", "title": "Private test"}),
+        get_admins=AsyncMock(return_value={"members": [
+            {"user_id": 303, "is_owner": True}, {"user_id": 202, "is_admin": True}]}),
+        get_me=AsyncMock(return_value={"user_id": 202}),
+        send_message=AsyncMock(), answer_callback=AsyncMock(),
+    )
+    runtime = MaxBotRuntime(client, sessions)
+    runtime.connection_journal = audit
+    runtime.repo.connect_channel_from_bot_added = AsyncMock()
+    runtime._render = AsyncMock()
+    await runtime._recheck_observed_channel("101")
+    client.get_chat.assert_awaited_once_with("-404")
+    runtime.repo.connect_channel_from_bot_added.assert_not_awaited()
+    assert "Private test" not in client.send_message.await_args.args[1]
+    await audit.record("bot_added", actor_id=101, chat_id=-909)
+    client.get_chat.reset_mock()
+    await runtime._recheck_observed_channel("101")
+    client.get_chat.assert_not_awaited()
+    assert "несколько" in client.send_message.await_args.args[1]
+
+
+async def test_recheck_known_id_after_403_keeps_exact_callback(journal):
+    audit, sessions = journal
+    await audit.record("bot_added", actor_id=101, chat_id=-404)
+    client = SimpleNamespace(
+        get_chat=AsyncMock(return_value={"type": "channel", "title": "Test"}),
+        get_admins=AsyncMock(side_effect=MaxApiError(403, "no access")),
+        get_me=AsyncMock(return_value={"user_id": 202}), send_message=AsyncMock(),
+    )
+    runtime = MaxBotRuntime(client, sessions)
+    runtime.connection_journal = audit
+    runtime.repo.connect_channel_from_bot_added = AsyncMock(return_value={"status": "created", "title": "Test"})
+    runtime._render = AsyncMock()
+    await runtime._recheck_observed_channel("101")
+    assert client.send_message.await_args.args[2][0][0]["callback_data"] == "channel_admin_done:-404"
+    runtime.repo.connect_channel_from_bot_added.assert_not_awaited()
+    client.get_admins.side_effect = None
+    client.get_admins.return_value = {"members": [
+        {"user_id": 101, "is_owner": True}, {"user_id": 202, "is_admin": True}]}
+    await runtime._recheck_observed_channel("101")
+    runtime.repo.connect_channel_from_bot_added.assert_awaited_once()
+    assert "подключён" in client.send_message.await_args.args[1]

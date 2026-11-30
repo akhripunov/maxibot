@@ -23,13 +23,14 @@ NON_ACTIVITY_EVENTS = {"bot_added", "bot_removed", "bot_started", "bot_stopped",
 NON_CHANNEL_TYPES = {"chat", "group", "dialog", "private"}
 
 
-def activity_channel_id(update):
+def activity_channel_id(update, *, allow_unclassified_bot_added=False):
     """Extract only direct chat identity, never forwarded/link/source IDs.
 
     Untyped membership events can be candidates; official get_chat must
     establish that the candidate really is a channel before registration.
     """
-    if update.bot_connection_id or update.update_type in NON_ACTIVITY_EVENTS:
+    unclassified_add = allow_unclassified_bot_added and update.update_type in {"bot_added", "bot_removed"}
+    if update.bot_connection_id or (update.update_type in NON_ACTIVITY_EVENTS and not unclassified_add):
         return None
     raw = update.raw or {}
     if not isinstance(raw, dict):
@@ -48,7 +49,7 @@ def activity_channel_id(update):
     if types & NON_CHANNEL_TYPES or raw.get("is_channel") is False:
         return None
     explicit = raw.get("is_channel") is True or "channel" in types
-    if not explicit and update.update_type not in MEMBERSHIP_EVENTS:
+    if not explicit and update.update_type not in MEMBERSHIP_EVENTS and not unclassified_add:
         return None
     if recipient.get("user_id") is not None and recipient.get("chat_id") is None:
         return None
@@ -72,6 +73,9 @@ def activity_channel_id(update):
     if len(ids) != 1:
         return None
     chat_id = ids.pop()
+    # An untyped addition is only a candidate, never proof of a channel.
+    if unclassified_add and not chat_id.startswith("-"):
+        return None
     if not explicit and update.user_id is not None and chat_id == str(update.user_id):
         return None
     return chat_id

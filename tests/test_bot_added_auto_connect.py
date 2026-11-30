@@ -78,7 +78,7 @@ def test_application_flow_is_idempotent_and_does_not_rebind_conflicts():
     assert '"status": "duplicate"' in source
     assert "if not channel.bot_connection_id" in source
     # Both the initial event and the durable retry must use the same verified registration.
-    assert "await self._attempt_primary_channel_connection(update.chat_id)" in runtime
+    assert "await self._attempt_primary_channel_connection(update.chat_id, initiator_id=update.user_id)" in runtime
     assert "await self._attempt_primary_channel_connection(chat_id, retry=True)" in runtime
     assert "await self._attempt_primary_channel_connection(chat_id, retry=True, activity_recovery=True)" in runtime
     section = runtime[runtime.index("async def _attempt_primary_channel_connection"):runtime.index("async def _retry_pending_channel_connection")]

@@ -190,3 +190,58 @@ async def test_known_inbox_chat_not_queued(activity_runtime):
     await runtime.handle(parse({"update_type": "user_added", "chat_id": -505, "user": {"user_id": 303}}))
     assert await runtime.channel_recovery._get("-505") is None
     client.get_chat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("raw", [
+    {"update_type": "bot_added", "chat_id": -404, "user": {"user_id": 101}},
+    {"update_type": "bot_added", "chat": {"chat_id": -404}},
+])
+def test_unclassified_bot_added_is_only_an_opt_in_candidate(raw):
+    update = parse(raw)
+    assert activity_channel_id(update) is None
+    assert activity_channel_id(update, allow_unclassified_bot_added=True) == "-404"
+
+
+@pytest.mark.parametrize("raw", [
+    {"update_type": "bot_added", "chat_id": -404, "is_channel": False},
+    {"update_type": "bot_added", "chat_id": -404, "chat_type": "group"},
+    {"update_type": "bot_added", "chat_id": 101, "user": {"user_id": 101}},
+    {"update_type": "bot_added", "chat_id": -404, "chat": {"chat_id": -505}},
+])
+def test_unclassified_candidate_rejects_nonchannel_or_conflicting_identity(raw):
+    assert activity_channel_id(parse(raw), allow_unclassified_bot_added=True) is None
+
+
+@pytest.mark.parametrize("event", [
+    {"update_type": "bot_added", "chat_id": -404, "user": {"user_id": 101}},
+    {"update_type": "bot_added", "chat": {"chat_id": -404}, "user": {"user_id": 101}},
+])
+async def test_unclassified_addition_recovers_only_after_official_verification(activity_runtime, event):
+    runtime, client, sessions = activity_runtime
+    await runtime.handle(parse(event))
+    assert await runtime.channel_recovery.due() == "-404"
+    await runtime._retry_pending_channel_connection()
+    async with sessions() as db:
+        assert (await db.scalar(select(Channel))).external_id == "-404"
+    runtime.repo.queue_system_channel_connected.assert_not_awaited()
+    assert (await runtime.channel_recovery._get("-404"))["status"] == "connected"
+
+
+async def test_unclassified_addition_cannot_reconnect_removed_channel(activity_runtime):
+    runtime, client, sessions = activity_runtime
+    async with sessions() as db:
+        db.add(ChannelSlugRegistry(max_channel_external_id="-404", public_slug="removed", disconnected_at=datetime.now(timezone.utc)))
+        await db.commit()
+    await runtime.handle(parse({"update_type": "bot_added", "chat_id": -404}))
+    assert await runtime.channel_recovery.due() is None
+    client.get_chat.assert_not_awaited()
+
+
+async def test_nested_removal_cancels_pending_unclassified_addition(activity_runtime):
+    runtime, client, _ = activity_runtime
+    await runtime.handle(parse({"update_type": "bot_added", "chat": {"chat_id": -404}}))
+    assert await runtime.channel_recovery.due() == "-404"
+    await runtime.handle(parse({"update_type": "bot_removed", "chat": {"chat_id": -404}}))
+    assert await runtime.channel_recovery.due() is None
+    assert (await runtime.channel_recovery._get("-404"))["status"] == "removed"
+    client.get_chat.assert_not_awaited()

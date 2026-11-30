@@ -83,3 +83,19 @@ backup/restore, authorization, frozen-path, or runtime gate was removed.
 The Apply preflight also validates every table/count from the exact restored
 backup contract (including the existing offline-conversion count guard),
 not only the historical single-table list.
+
+
+## ME-72: transient permission denial and owner recheck
+
+The existing automatic retry remains authoritative for temporary MAX admins
+endpoint 403. On an explicit addition, the observed initiator can receive a
+generic pending notice without exposing channel metadata or asserting
+ownership. The owner recheck resolves at most one exact, recent (24-hour)
+journal association from an addition or independently verified owner role;
+removed and explicitly disconnected candidates are excluded. Ambiguous or absent candidates require an
+explicit ID or support. Every registration still passes the existing official
+owner/admin validation. An unclassified negative direct bot_added ID can enter
+the existing conservative activity recovery only after excluding private/group,
+conflicting, registered and disconnected identities. It must pass official
+channel verification and cannot emit onboarding conversion attribution.
+No new schema, poller, service, provider writes, or retry-budget reset.

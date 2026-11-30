@@ -5,9 +5,10 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select
 
 from app.db.models import ChannelConnectionJournalEvent as Event
+from app.db.models import ChannelSlugRegistry
 
 RETENTION_DAYS = 90
 PRUNE_BATCH = 1000
@@ -112,6 +113,33 @@ async def journal_page(db, kind, value, page):
         query = query.where(Event.chat_id == value)
     return list((await db.scalars(query.order_by(Event.created_at.desc(), Event.id.desc())
                                   .offset(page * PAGE_SIZE).limit(PAGE_SIZE + 1))).all())
+
+
+async def recent_recheck_candidates(db, actor_id):
+    """Use only recent exact observations, never title/time matching or ownership inference."""
+    actor = safe_id(actor_id)
+    if not actor:
+        return []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    observed = select(Event.chat_id, func.max(Event.created_at).label("observed_at")).where(
+        Event.created_at >= cutoff, Event.chat_id.is_not(None),
+        or_(
+            (Event.actor_id == actor) & Event.event.in_(("bot_added", "bot_added_unclassified")),
+            (Event.owner_id == actor) & (Event.event == "roles_checked"),
+        ),
+    ).group_by(Event.chat_id).subquery()
+    removed = exists(select(Event.id).where(
+        Event.chat_id == observed.c.chat_id, Event.created_at >= observed.c.observed_at,
+        Event.event.in_(("bot_removed", "bot_removed_unclassified")),
+    ))
+    disconnected = exists(select(ChannelSlugRegistry.id).where(
+        ChannelSlugRegistry.max_channel_external_id == observed.c.chat_id,
+        ChannelSlugRegistry.disconnected_at.is_not(None),
+    ))
+    rows = (await db.scalars(select(observed.c.chat_id).where(
+        ~removed, ~disconnected, observed.c.chat_id != actor,
+    ).order_by(observed.c.observed_at.desc()).limit(2))).all()
+    return [value for value in rows if safe_id(value, allow_negative=True)]
 
 
 async def search_channel_titles(db, query):

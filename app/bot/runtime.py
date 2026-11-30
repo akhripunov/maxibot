@@ -22,7 +22,7 @@ from app.domain.services import default_welcome, render_channel_welcome_message,
 from app.core.config import settings
 from app.worker_health import write_heartbeat
 from app.bot.channel_connection_recovery import RecoveryStorageError, SUCCESS, activity_channel_id
-from app.bot.channel_connection_journal import CONNECT_ACTIONS, parse_screen, safe_id, search_channel_titles, render_journal_search
+from app.bot.channel_connection_journal import CONNECT_ACTIONS, parse_screen, safe_id, search_channel_titles, render_journal_search, recent_recheck_candidates
 from app.daily_reports import send_due_daily_reports
 from app.integrations.max_client import MaxClient, MaxMessage, MaxUpdate, RealMaxClient, MaxApiError
 from app.security_tokens import decrypt_token, encrypt_token
@@ -1013,14 +1013,7 @@ class MaxBotRuntime:
             await self._render(user_id, action)
             return
         if action == "channel_recheck":
-            await self.client.send_message(
-                str(user_id),
-                "Если у вас есть числовой ID канала, отправьте его командой /connect_channel в этом диалоге. "
-                "Например: /connect_channel -123456789.\n\n"
-                "Если ID неизвестен, напишите в поддержку и укажите название канала "
-                "и примерное время добавления MAXIBOT.",
-                [[support_button()]],
-            )
+            await self._recheck_observed_channel(str(user_id))
             return
         if action.startswith("channel_admin_done:"):
             callback = (update.raw or {}).get("callback")
@@ -2117,7 +2110,7 @@ class MaxBotRuntime:
             if expected_owner_id is None and type(owner) is int and owner > 0 and (
                 chat.get("chat_type") or chat.get("type")
             ) == "channel":
-                return {"status": "needs_admin", "owner_user_id": str(owner)}
+                return {"status": "needs_admin", "owner_user_id": str(owner), "reason": "max_api_403"}
             raise
         bot_profile = await self.client.get_me()
         bot_id = bot_profile.get("user_id") if isinstance(bot_profile, dict) else None
@@ -2152,6 +2145,28 @@ class MaxBotRuntime:
                 logger.info("SYSTEM_CHANNEL_CONNECTED_CONVERSION status=%s", conversion)
         return result
 
+    async def _recheck_observed_channel(self, user_id: str) -> None:
+        candidates = []
+        if self.connection_journal is not None:
+            async with self.session_factory() as db:
+                candidates = await recent_recheck_candidates(db, user_id)
+        if len(candidates) == 1:
+            # Observation identifies the candidate only. Official MAX owner/admin
+            # checks in _channel_admin_done still authorize registration.
+            await self._channel_admin_done(user_id, candidates[0])
+            return
+        text = (
+            "Найдено несколько попыток подключения. Укажите точный ID нужного канала."
+            if candidates else
+            "⏳ Пока нет однозначной записи о добавлении MAXIBOT в ваш канал. "
+            "Проверьте, что бот назначен администратором, и повторите проверку чуть позже."
+        )
+        await self.client.send_message(
+            user_id, text + "\n\nЕсли известен ID, отправьте /connect_channel -123456789 "
+            "(замените пример на ID своего канала). Если нет — обратитесь в поддержку.",
+            [[{"text": "🔄 Проверить подключение", "callback_data": "channel_recheck"}], [support_button()]],
+        )
+
     async def _channel_admin_done(self, owner_id: str, channel_external_id: str) -> None:
         """Check an already-added bot at the authenticated channel owner's request."""
         await self._audit_connection("manual_check_started", actor_id=owner_id,
@@ -2177,6 +2192,13 @@ class MaxBotRuntime:
             await self._record_channel_recovery_result(channel_external_id, result)
             await self.client.send_message(owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.")
             await self._render(owner_id, "channels")
+        elif result.get("reason") == "max_api_403":
+            await self.client.send_message(
+                owner_id,
+                "⏳ MAX пока не подтвердил права MAXIBOT. Убедитесь, что бот назначен "
+                "администратором канала, затем повторите проверку. Удалять и добавлять бота заново не нужно.",
+                [[{"text": "🔄 Проверить подключение", "callback_data": f"channel_admin_done:{channel_external_id}"}]],
+            )
         else:
             await self.client.send_message(
                 owner_id,
@@ -2195,7 +2217,8 @@ class MaxBotRuntime:
                 logger.exception("MAX_CHANNEL_RECOVERY_RESULT_STORE_FAILED")
 
     async def _attempt_primary_channel_connection(self, chat_id: str, *, retry: bool = False,
-                                                  activity_recovery: bool = False) -> None:
+                                                  activity_recovery: bool = False,
+                                                  initiator_id: str | None = None) -> None:
         await self._audit_connection("verification_started", chat_id=chat_id, status="started",
                                      reason="activity_retry" if activity_recovery else "retry" if retry else "bot_added")
         result = {"status": "error", "reason": "verification_failed"}
@@ -2226,7 +2249,24 @@ class MaxBotRuntime:
         await self._record_channel_recovery_result(chat_id, result)
 
         async def notify():
-            if not retry and result.get("status") == "needs_admin":
+            if not retry and result.get("reason") == "max_api_403":
+                # MAX can deny the admins endpoint before permissions propagate.
+                # An observed initiator is not a verified owner: send no channel
+                # details and retain the independent owner check on every recheck.
+                recipient = result.get("owner_user_id") or safe_id(initiator_id)
+                if recipient:
+                    pending = (await self.channel_recovery._get(chat_id)) if self.channel_recovery is not None else None
+                    auto_retry = bool(pending and pending.get("status") == "pending")
+                    action = f"channel_admin_done:{chat_id}" if result.get("owner_user_id") else "channel_recheck"
+                    await self.client.send_message(
+                        recipient,
+                        "⏳ Получено событие подключения. MAX пока не подтвердил права администратора. "
+                        "Если вы владелец, назначьте MAXIBOT администратором; повторно добавлять бота не нужно. "
+                        "Проверка прав продолжится автоматически." if auto_retry else
+                        "⏳ MAX пока не подтвердил права администратора. Назначьте бота администратором и повторите проверку.",
+                        [[{"text": "🔄 Проверить подключение", "callback_data": action}]],
+                    )
+            elif not retry and result.get("status") == "needs_admin":
                 await self.client.send_message(
                     result["owner_user_id"],
                     "⚠️ Бот добавлен, но не является администратором. "
@@ -2265,10 +2305,31 @@ class MaxBotRuntime:
         except RecoveryStorageError:
             logger.exception("MAX_CHANNEL_RECOVERY_STORAGE_FAILED")
 
+    async def _remember_unclassified_channel(self, candidate: str) -> None:
+        try:
+            skip = await self.repo.channel_activity_skip(candidate)
+        except Exception as exc:
+            raise RecoveryStorageError("channel candidate registry lookup failed") from exc
+        if not skip:
+            # Conservative recovery: official channel type and owner must be
+            # verified; do not reconnect tombstones or emit conversions.
+            await self.channel_recovery.remember(candidate, activity=True)
+
     async def _bot_added(self, update: MaxUpdate):
         if update.bot_connection_id:
             return
         if not update.chat_id:
+            if self.channel_recovery is not None and update.update_type in {"bot_added", "bot_removed"}:
+                candidate = activity_channel_id(update, allow_unclassified_bot_added=True)
+                if candidate is not None:
+                    removed = update.update_type == "bot_removed"
+                    await self._audit_connection(update.update_type + "_unclassified", actor_id=update.user_id,
+                                                 chat_id=candidate, status="removed" if removed else "observed")
+                    if removed:
+                        await self.channel_recovery.remove(candidate)
+                    else:
+                        await self._remember_unclassified_channel(candidate)
+                    return
             if update.update_type in {"bot_added", "bot_removed"}:
                 await self._audit_connection("missing_chat_id", actor_id=update.user_id,
                                              status="unknown", reason=update.update_type)
@@ -2297,6 +2358,10 @@ class MaxBotRuntime:
             if is_channel_event and update.update_type == "bot_added":
                 # Persist the ID before any MAX metadata/permission request.
                 await self.channel_recovery.remember(update.chat_id)
+            elif update.update_type == "bot_added":
+                candidate = activity_channel_id(update, allow_unclassified_bot_added=True)
+                if candidate is not None:
+                    await self._remember_unclassified_channel(candidate)
             elif update.update_type == "bot_removed":
                 # Stop recovery even if the removal omitted its channel flag.
                 await self.channel_recovery.remove(update.chat_id)
@@ -2313,7 +2378,7 @@ class MaxBotRuntime:
                 return
             if update.update_type != "bot_added":
                 return
-            await self._attempt_primary_channel_connection(update.chat_id)
+            await self._attempt_primary_channel_connection(update.chat_id, initiator_id=update.user_id)
             return
         initiator = update.user_id
         if update.update_type in {"bot_removed", "dialog_removed", "bot_stopped"}:
@@ -2460,7 +2525,10 @@ class MaxBotRuntime:
             await self.client.send_message(message.sender_id, text, keyboard, disable_link_preview=True)
             return
         if command and command[0] == "/connect_channel" and message.recipient_id and message.sender_id:
-            await self._channel_admin_done(message.sender_id, command[1] if len(command) == 2 else "")
+            if len(command) == 2 and command[1].strip():
+                await self._channel_admin_done(message.sender_id, command[1])
+            else:
+                await self._recheck_observed_channel(message.sender_id)
             return
         if self._is_start_command(normalized_text):
             logger.warning("MAX start command handled")
