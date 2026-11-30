@@ -3,7 +3,7 @@
   "task": "ME-71",
   "owner_authorization": {
     "status": "OWNER_AUTHORIZED",
-    "reference": "ME-71: owner explicitly requested PostgreSQL journal implementation and production release on 2026-11-30",
+    "reference": "ME-71: owner explicitly requested PostgreSQL journal implementation and production release on 2026-11-30; owner authorized correction and repeat release after failed Deploy preflight",
     "risk_category": "additive_schema_forward_only"
   },
   "source_application_sha": "0b5f88b870b2c4ef5bda8f8f32e8c682c2625abf",
@@ -13,6 +13,7 @@
     "alembic/versions/0100_channel_connection_journal.py"
   ],
   "approved_paths": [
+    ".github/workflows/maxibot-native-release.yml",
     "alembic/versions/0100_channel_connection_journal.py",
     "app/bot/channel_connection_journal.py",
     "app/bot/menu.py",
@@ -22,10 +23,13 @@
     "docs/channel-connection-recovery.md",
     "docs/release/migration-risk-contract-0099.json",
     "docs/release/migration-risk-contract.json",
+    "scripts/migration_release_contract.py",
     "scripts/postgres_channel_journal_rehearsal.py",
     "scripts/postgres_migration_rehearsal.py",
+    "scripts/release_candidate_python.sh",
     "tests/release/test_kamal_release_workflow.py",
-    "tests/test_channel_connection_journal.py"
+    "tests/test_channel_connection_journal.py",
+    "tests/test_migration_container_boundary.py"
   ],
   "rehearsal_script": "scripts/postgres_channel_journal_rehearsal.py",
   "frozen_paths": [

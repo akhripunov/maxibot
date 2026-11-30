@@ -299,6 +299,39 @@ jobs:
             echo 'MAXIBOT_GHCR_DIGEST_PLATFORM=PASS'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify migration validator inside the immutable build image
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # This gate applies to a newly declared or corrected migration, not
+          # ordinary app-only releases after its successful production Apply.
+          source_sha="$(jq -r '.source_application_sha' docs/release/migration-risk-contract.json)"
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          if ! git diff --quiet "$source_sha" "$CANDIDATE_SHA" -- docs/release/migration-risk-contract.json; then
+            git merge-base --is-ancestor "$source_sha" "$CANDIDATE_SHA"
+            # A contract committed before the current push need not be
+            # revalidated on unrelated future app-only releases.
+            event_base="$(jq -r '.before // empty' "$GITHUB_EVENT_PATH")"
+            [[ "$event_base" =~ ^[0-9a-f]{40}$ ]]
+            if git diff --quiet "$event_base" "$CANDIDATE_SHA" -- docs/release/migration-risk-contract.json; then
+              exit 0
+            fi
+            export IMAGE_REF="ghcr.io/akhripunov/maxibot-vps-api@$IMAGE_DIGEST"
+            docker pull "$IMAGE_REF"
+            source scripts/release_candidate_python.sh
+            db_head="$(jq -r '.source_revision' docs/release/migration-risk-contract.json)"
+            validated="$(candidate_python scripts/migration_release_contract.py --base-sha "$source_sha" --head-sha "$CANDIDATE_SHA" --database-head "$db_head")"
+            jq -e '.migration_required == true and .migration_resume == false' <<< "$validated" >/dev/null
+            schema_b64="$(jq -c '.schema' <<< "$validated" | base64 -w0)"
+            # Synthetic source catalog is only a transport/validator smoke;
+            # the actual PostgreSQL catalog remains checked during Deploy.
+            jq -c '.schema.source | {columns: .required_columns, indexes: [], constraints: []}' <<< "$validated" |
+              candidate_python scripts/verify_migration_schema_contract.py --contract-b64 "$schema_b64" --snapshot-stdin --mode source
+            echo 'IMMUTABLE_MIGRATION_VALIDATOR=PASS' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   deploy:
     if: >-
       always() &&
@@ -452,11 +485,7 @@ jobs:
           chmod 600 "$HOME/.ssh/config"
           echo "PRODUCTION_SSH=$RUNNER_TEMP/ssh/id_ed25519" >> "$GITHUB_ENV"
           echo "PRODUCTION_KNOWN_HOSTS_FILE=$RUNNER_TEMP/ssh/known_hosts" >> "$GITHUB_ENV"
-          candidate_python() {
-            docker run --rm --network none \
-              --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
-              --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
-          }
+          source scripts/release_candidate_python.sh
           schema_query_b64="$(candidate_python scripts/verify_migration_schema_contract.py --print-query | base64 -w0)"
           remote="$(ssh -i "$RUNNER_TEMP/ssh/id_ed25519" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "root@$PRODUCTION_HOST" bash -s -- "$RELEASE_OPERATION" "$schema_query_b64" <<'REMOTE'
           set -euo pipefail
@@ -1003,11 +1032,7 @@ jobs:
           [[ "$EXPECTED_DATABASE_HEAD" == "$MIGRATION_SOURCE" || "$EXPECTED_DATABASE_HEAD" == "$MIGRATION_TARGET" ]]
           [[ "$MIGRATION_RESUME" == true || "$MIGRATION_RESUME" == false ]]
           schema_contract_b64="$(jq -c '.schema' <<< "$MIGRATION_CONTRACT_JSON" | base64 -w0)"
-          candidate_python() {
-            docker run --rm --network none \
-              --mount type=bind,src="$GITHUB_WORKSPACE",dst=/workspace,readonly \
-              --workdir /workspace --entrypoint python "$IMAGE_REF" "$@"
-          }
+          source scripts/release_candidate_python.sh
           schema_query_b64="$(candidate_python scripts/verify_migration_schema_contract.py --print-query | base64 -w0)"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           for run_status in queued in_progress; do
