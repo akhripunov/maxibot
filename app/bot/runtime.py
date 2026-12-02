@@ -1006,6 +1006,14 @@ class MaxBotRuntime:
             if bot_id and not await self.repo.bot_owned(user_id, bot_id):
                 await self._render(user_id, "promotion")
                 return
+        if action.startswith("inbox_confirm:"):
+            callback = (update.raw or {}).get("callback")
+            actor = callback.get("user") if isinstance(callback, dict) else None
+            actor_id = safe_id(actor.get("user_id")) if isinstance(actor, dict) else None
+            chat_id = safe_id(action.split(":", 1)[1], allow_negative=True)
+            if actor_id and chat_id and (not update.chat_id or str(update.chat_id) == chat_id):
+                await self._confirm_actorless_inbox(actor_id, chat_id)
+            return
         if action.startswith("inbox_bind:"):
             await self._bind_inbox_from_callback(update, action.split(":", 1)[1])
             return
@@ -2159,7 +2167,9 @@ class MaxBotRuntime:
             "Найдено несколько попыток подключения. Укажите точный ID нужного канала."
             if candidates else
             "⏳ Пока нет однозначной записи о добавлении MAXIBOT в ваш канал. "
-            "Проверьте, что бот назначен администратором, и повторите проверку чуть позже."
+            "Если бот уже добавлен, назначьте его администратором. "
+            "При полученном событии добавления MAXIBOT повторяет проверку автоматически. "
+            "Не нужно удалять бота и добавлять заново."
         )
         await self.client.send_message(
             user_id, text + "\n\nЕсли известен ID, отправьте /connect_channel -123456789 "
@@ -2327,6 +2337,7 @@ class MaxBotRuntime:
                                                  chat_id=candidate, status="removed" if removed else "observed")
                     if removed:
                         await self.channel_recovery.remove(candidate)
+                        await self.repo.mark_max_channel_removed(candidate, None)
                     else:
                         await self._remember_unclassified_channel(candidate)
                     return
@@ -2373,7 +2384,9 @@ class MaxBotRuntime:
         )
         if is_channel_event:
             if update.update_type == "bot_removed":
-                await self.repo.mark_max_channel_removed(update.chat_id, update.user_id)
+                # The event describes the bot's removal, not the identity of
+                # the channel owner. The exact stored primary chat is enough.
+                await self.repo.mark_max_channel_removed(update.chat_id, None)
                 logger.info("MAX bot removed from channel chat_id=%s", update.chat_id)
                 return
             if update.update_type != "bot_added":
@@ -2394,6 +2407,10 @@ class MaxBotRuntime:
                 and update.user_id and update.chat_id
                 and str(update.user_id) == str(update.chat_id)
             )
+            if update.update_type == "bot_removed" and not private_bot_removed:
+                candidate = activity_channel_id(update, allow_unclassified_bot_added=True)
+                if candidate is not None and await self.repo.mark_max_channel_removed(candidate, None):
+                    return
             if private_dialog_event or private_bot_removed:
                 await self.repo.mark_bot_recipient_blocked(str(update.user_id or update.chat_id), update.update_type)
                 await self.repo.reset_onboarding(str(update.user_id))
@@ -2424,6 +2441,21 @@ class MaxBotRuntime:
             if initiator:
                 await self.client.send_message(initiator, "Этот объект MAX не является групповым чатом. Чат не подключён.")
             return
+        if not initiator:
+            # MAX no longer identifies who added the bot. Never pick an
+            # arbitrary pending channel or trust a group owner as the actor.
+            # The customer explicitly confirms in this group after admin grant.
+            try:
+                await self.client.send_chat_message(
+                    update.chat_id,
+                    "Чтобы подключить чат для обращений, сначала выберите свой канал "
+                    "в личном диалоге MAXIBOT → «Подключить чат». "
+                    "Назначьте MAXIBOT администратором и подтвердите подключение здесь.",
+                    buttons=[[{"text": "✅ Подключить чат", "callback_data": f"inbox_confirm:{update.chat_id}"}]],
+                )
+            except Exception:
+                logger.warning("MAX_INBOX_CONFIRM_PROMPT_FAILED")
+            return
         pending_channel = await self.repo.pending_inbox_channel(initiator) if initiator else None
         if pending_channel:
             await self._bind_inbox_chat(initiator, pending_channel, update.chat_id)
@@ -2437,6 +2469,49 @@ class MaxBotRuntime:
         logger.info("MAX group bot_added rejected: no pending inbox channel chat_id=%s", update.chat_id)
         if initiator:
             await self.client.send_message(initiator, "Чат не подключён: сначала выберите канал и нажмите «Подключить чат».")
+
+    async def _confirm_actorless_inbox(self, actor_id: str, chat_id: str) -> None:
+        """Explicit authenticated group confirmation, independent of bot_added.user."""
+        actor_id = safe_id(actor_id)
+        chat_id = safe_id(chat_id, allow_negative=True)
+        if not actor_id or not chat_id or actor_id == chat_id:
+            return
+        pending = await self.repo.pending_inbox_channel(actor_id)
+        if not pending or not await self.repo.channel_owned(actor_id, pending):
+            await self.client.send_message(actor_id, "Сначала выберите свой канал в MAXIBOT и нажмите «Подключить чат».")
+            return
+        try:
+            chat = await self.client.get_chat(chat_id)
+            chat_type = (chat.get("chat_type") or chat.get("type")) if isinstance(chat, dict) else None
+            if str(chat_type or "").lower() not in {"chat", "group"}:
+                return
+            admins = await self.client.get_admins(chat_id)
+            me = await self.client.get_me()
+        except Exception:
+            await self.client.send_message(actor_id, "MAX пока не подтвердил права. Назначьте MAXIBOT администратором чата и повторите подтверждение.")
+            return
+        members = admins.get("members") if isinstance(admins, dict) else None
+        bot_id = safe_id(me.get("user_id")) if isinstance(me, dict) else None
+        if not isinstance(members, list) or not bot_id or actor_id == bot_id:
+            return
+        actor_is_admin = any(
+            isinstance(member, dict) and str(member.get("user_id")) == actor_id
+            and member.get("is_bot") is not True
+            and (member.get("is_owner") is True or member.get("is_admin") is True)
+            for member in members
+        )
+        bot_is_admin = any(
+            isinstance(member, dict) and str(member.get("user_id")) == bot_id
+            and member.get("is_admin") is True for member in members
+        )
+        if not actor_is_admin or not bot_is_admin:
+            await self.client.send_message(actor_id, "Для подключения вы и MAXIBOT должны иметь права администратора этого чата.")
+            return
+        existing = await self.repo.channel_by_inbox_chat(chat_id)
+        if existing and str(existing.id) != str(pending):
+            await self.client.send_message(actor_id, "Этот чат уже подключён к другому каналу. Выберите другой чат.")
+            return
+        await self._bind_inbox_chat(actor_id, pending, chat_id)
 
     async def _bind_inbox_from_callback(self, update: MaxUpdate, channel_id: str) -> None:
         admin_id = self._event_user_id(update)
@@ -2498,6 +2573,14 @@ class MaxBotRuntime:
         normalized_text = (message.text or "").strip().lower()
         actor_id = self._event_user_id(update)
         command = normalized_text.split(maxsplit=1)
+        if normalized_text == "/connect_inbox" and not message.recipient_id and message.sender_id:
+            # A direct group message is an alternate authenticated confirmation
+            # if MAX could not deliver the initial group button before admin grant.
+            raw_recipient = (message.raw or {}).get("recipient")
+            direct_id = safe_id(raw_recipient.get("chat_id"), allow_negative=True) if isinstance(raw_recipient, dict) else None
+            if direct_id and str(update.chat_id) == direct_id:
+                await self._confirm_actorless_inbox(message.sender_id, direct_id)
+            return
         if command and command[0] == "/connection_log" and message.recipient_id and message.sender_id:
             # Private, configured platform owner only. No group commands or
             # implicit channel owner authorization may disclose this journal.

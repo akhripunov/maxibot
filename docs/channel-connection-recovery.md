@@ -99,3 +99,21 @@ the existing conservative activity recovery only after excluding private/group,
 conflicting, registered and disconnected identities. It must pass official
 channel verification and cannot emit onboarding conversion attribution.
 No new schema, poller, service, provider writes, or retry-budget reset.
+
+## ME-73: MAX actorless bot_added / bot_removed
+
+The official MAX Update example for bot_added no longer includes user. The
+announced bot_removed change is handled as well. A channel event's chat_id
+identifies the bot's membership, never its owner. Registration still requires
+official channel type, unique verified owner and bot admin role. A 403 without
+actor and without metadata owner hint cannot identify a private recipient:
+automatic bounded retry stays in charge; no owner or actor is fabricated.
+Removal uses the exact primary stored channel ID, not the removing user's ID.
+Unclassified removal can close a known primary binding, not a custom bot
+binding. For group inbox addition with no actor, a generic group confirmation
+button or direct /connect_inbox command is required. The authenticated actor
+must own the pending channel, be an administrator of the exact official group,
+and the bot must be an administrator there. An already bound other channel is
+not overwritten; no inference from the number of pending requests. Legacy
+events with an actor retain their existing onboarding behavior. No database
+migration, new worker, or advertising attribution change.

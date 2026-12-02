@@ -2714,6 +2714,8 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
                 "2️⃣ Добавьте в него MAXIBOT.\n\n"
                 "3️⃣ Назначьте MAXIBOT администратором\n"
                 "и включите право «Читать сообщения».\n\n"
+                "Если MAXIBOT попросит подтверждение, нажмите «Подключить чат» в новом чате.\n"
+                "Если кнопка не появилась, отправьте там /connect_inbox после назначения бота администратором.\n\n"
                 "После подключения новый чат заменит текущий.\n"
                 "Все новые обращения будут приходить уже в него.\n\n"
                 "Старый чат останется в MAX, но MAXIBOT больше\n"
@@ -2729,8 +2731,9 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
             "2️⃣ Добавьте в этот чат MAXIBOT.\n\n"
             "3️⃣ Назначьте MAXIBOT администратором\n"
             "и включите право «Читать сообщения».\n\n"
-            "После этого ничего отправлять в чат не нужно —\n"
-            f"MAXIBOT автоматически обнаружит его\nи подключит к каналу «{channel.title}».\n\n"
+            "Если MAXIBOT попросит подтверждение, нажмите «Подключить чат» в группе.\n"
+            "Если кнопка не появилась, отправьте там /connect_inbox после назначения бота администратором.\n"
+            f"MAXIBOT проверит права и подключит чат к каналу «{channel.title}».\n\n"
             "⏳ Ожидаю добавления MAXIBOT в чат...",
             buttons(("⬅️ Назад", f"inbox_cancel:{channel.id}")),
         )
@@ -3709,12 +3712,17 @@ class MenuRepository:
 
     async def mark_max_channel_removed(self, channel_external_id: str, owner_user_id: str | None) -> bool:
         async with self.session_factory() as db:
-            query = select(Channel).where(Channel.external_id == str(channel_external_id))
+            query = select(Channel).where(
+                Channel.external_id == str(channel_external_id),
+                Channel.max_connection_kind == PRIMARY,
+                Channel.bot_connection_id.is_(None),
+            ).with_for_update()
             if owner_user_id:
                 query = query.join(Admin).where(Admin.external_id == str(owner_user_id))
-            channel = await db.scalar(query)
-            if not channel:
+            channels = (await db.scalars(query.limit(2))).all()
+            if len(channels) != 1:
                 return False
+            channel = channels[0]
             channel.accepting = False
             await db.commit()
             return True
