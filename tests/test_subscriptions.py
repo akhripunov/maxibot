@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.integrations.subscriptions import add_subscription_months, subscription_status
 from app.integrations.robokassa import amount_for_months
@@ -77,7 +77,7 @@ def test_subscription_management_shows_real_resource_counts_and_effective_limits
 
     admin = SimpleNamespace(
         subscription_tariff="pro",
-        subscription_expires_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        subscription_expires_at=datetime.now(timezone.utc) + timedelta(days=30),
     )
     text = subscription_management_text(admin, channel_count=4, bot_count=2)
     assert "Подключено каналов: 4/10" in text
