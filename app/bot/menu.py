@@ -2676,7 +2676,7 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
             status = "Принимает сообщения"
             status_icon = "🟢"
         else:
-            status = "Настройка не завершена"
+            status = "Настройка не завершена. Подключите чат для обращений, чтобы получать сообщения."
             status_icon = "🟡"
         toggle = ("⛔ Отключить приём сообщений", f"receiving:{channel.id}:off") if channel.accepting and channel.inbox_chat_id else ("✅ Включить приём сообщений", f"receiving:{channel.id}:on")
         if channel.inbox_chat_id:

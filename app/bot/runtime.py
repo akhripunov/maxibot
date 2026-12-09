@@ -2202,7 +2202,7 @@ class MaxBotRuntime:
                                      reason=result.get("reason"))
         if result.get("status") in SUCCESS:
             await self._record_channel_recovery_result(channel_external_id, result)
-            await self.client.send_message(owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT. Для предложки настройте чат для обращений в карточке канала.")
+            await self.client.send_message(owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.")
             await self._render(owner_id, "channels")
         elif result.get("reason") == "max_api_403":
             await self.client.send_message(
@@ -2288,7 +2288,7 @@ class MaxBotRuntime:
             elif result.get("status") in {"created", "updated"}:
                 owner_id = result["owner_user_id"]
                 await self.client.send_message(
-                    owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT. Для предложки настройте чат для обращений в карточке канала.",
+                    owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.",
                 )
                 await self._render(owner_id, "channels")
         try:

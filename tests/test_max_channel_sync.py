@@ -1,11 +1,37 @@
 from pathlib import Path
 
 
-def test_connection_flow_fetches_chat_and_persists_private_link():
-    source = Path("app/bot/menu.py").read_text()
-    assert 'chat = data.get("chat")' in source
-    assert 'target = link if not is_public and valid_max_target(link) else None' in source
-    assert 'TrafficProfile(channel_id=channel.id' in source
+async def test_connection_flow_fetches_chat_and_persists_private_link():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.bot.runtime import MaxBotRuntime
+    from app.db.models import Base, TrafficProfile
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        link = "https://max.ru/join/example"
+        client = SimpleNamespace(
+            get_chat=AsyncMock(return_value={"type": "channel", "chat_id": -12, "link": link}),
+            get_admins=AsyncMock(return_value={"members": [
+                {"user_id": 101, "is_owner": True}, {"user_id": 202, "is_admin": True},
+            ]}),
+            get_me=AsyncMock(return_value={"user_id": 202}),
+        )
+        runtime = MaxBotRuntime(client, sessions)
+        result = await runtime._connect_primary_channel("-12", expected_owner_id="101")
+        assert result["status"] == "created"
+        client.get_chat.assert_awaited_once_with("-12")
+        async with sessions() as db:
+            assert await db.scalar(select(TrafficProfile.target_url)) == link
+    finally:
+        await engine.dispose()
 
 
 def test_bot_added_sync_is_channel_scoped_and_read_only():
