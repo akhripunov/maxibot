@@ -12,6 +12,7 @@ import socket
 
 from redis.asyncio import Redis
 
+from app.bot.channel_health import reconcile_channels
 from app.bot.runtime import MaxBotRuntime
 from app.bot.channel_connection_recovery import ChannelConnectionRecovery
 from app.bot.channel_connection_journal import ChannelConnectionJournal
@@ -93,6 +94,7 @@ async def main() -> None:
             except Exception:
                 logger.exception("METRICA_UPLOAD_STATUS_REFRESH_FAILED")
             await asyncio.sleep(60)
+    health_task = asyncio.create_task(reconcile_channels(client, SessionLocal))
     outcome_task = asyncio.create_task(outcome_loop())
     periodic_task = asyncio.create_task(periodic_collection_loop())
     reconciliation_task = asyncio.create_task(membership_reconciliation_loop())
@@ -108,10 +110,13 @@ async def main() -> None:
         )
         await runtime.run_forever()
     finally:
+        health_task.cancel()
         outcome_task.cancel()
         periodic_task.cancel()
         reconciliation_task.cancel()
         metrica_status_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await health_task
         with contextlib.suppress(asyncio.CancelledError):
             await outcome_task
         with contextlib.suppress(asyncio.CancelledError):

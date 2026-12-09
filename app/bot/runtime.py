@@ -1581,6 +1581,8 @@ class MaxBotRuntime:
             return
         if action.startswith("receiving:") and channel_id and len(action.split(":")) > 2:
             accepting = action.split(":", 2)[2] == "on"
+            if not await self.repo.channel_owned(user_id, channel_id):
+                return
             await self.repo.set_receiving(channel_id, accepting)
             await self._render(user_id, f"channel:{channel_id}", channel_id)
             screen = f"channel:{channel_id}"
@@ -2200,7 +2202,7 @@ class MaxBotRuntime:
                                      reason=result.get("reason"))
         if result.get("status") in SUCCESS:
             await self._record_channel_recovery_result(channel_external_id, result)
-            await self.client.send_message(owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.")
+            await self.client.send_message(owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT. Для предложки настройте чат для обращений в карточке канала.")
             await self._render(owner_id, "channels")
         elif result.get("reason") == "max_api_403":
             await self.client.send_message(
@@ -2286,7 +2288,7 @@ class MaxBotRuntime:
             elif result.get("status") in {"created", "updated"}:
                 owner_id = result["owner_user_id"]
                 await self.client.send_message(
-                    owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT.",
+                    owner_id, f"✅ Канал «{result.get('title') or 'MAX'}» подключён к MAXIBOT. Для предложки настройте чат для обращений в карточке канала.",
                 )
                 await self._render(owner_id, "channels")
         try:
@@ -2793,21 +2795,9 @@ class MaxBotRuntime:
                 return
             # A plain administrator message is never routed to a last/active user.
             return
-        # A forwarded channel post is associated with the administrator who sent it.
         if forwarded_channel_id and admin_id:
-            data = await self.client.validate_forwarded_post(message)
-            data["external_id"] = forwarded_channel_id
-            try:
-                channel_id = await self.repo.create_channel(admin_id, data)
-            except ValueError as exc:
-                if str(exc) == "SUBSCRIPTION_CHANNEL_LIMIT":
-                    await self._render(admin_id, "subscription_limit:channel")
-                    return
-                raise
-            # A forwarded post is already the newest MAX message.  Recreate
-            # the service panel so the add confirmation is also newest and
-            # visible immediately instead of editing a panel far above it.
-            await self._render(admin_id, f"channel_added:{channel_id}", channel_id, force_new=True)
+            # A forwarded post identifies the channel, never its owner.
+            await self._channel_admin_done(admin_id, forwarded_channel_id)
             return
 
         if not is_self_test:

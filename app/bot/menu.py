@@ -16,6 +16,7 @@ from sqlalchemy import delete, exists, func, insert, select, text as sql_text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.bot.channel_health import metadata as channel_metadata, restore, suspend
 from app.bot.channel_connection_journal import journal_page, parse_screen, render_journal_page
 from sqlalchemy.orm import selectinload
 
@@ -2485,12 +2486,10 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
         target = profile.target_url if profile else None
         target_line = target or "⚠️ Native invite этого канала не обнаружен автоматически."
         landing = await db.scalar(select(LandingPage).where(LandingPage.channel_id == selected_id, LandingPage.is_active.is_(True)))
-        readiness = "✅ Landing готов к переходу" if landing and valid_max_target(target) else "⛔ Readiness заблокирован: automatic target discovery недоступен"
+        readiness = "✅ Landing готов к переходу" if landing and valid_max_target(target) else "⛔ Readiness заблокирован: нужна подтверждённая ссылка канала."
         return (f"⚙️ Настройки продвижения\n\n📢 {channel.title}\n\n"
                 f"🎯 Native invite только этого канала:\n{target_line}\n\n{readiness}\n"
-                "Автоматическое получение invite через текущий официальный Bot API не реализовано: API-клиент не предоставляет invite-link метода."
-                " MAX Web/CDP discovery требует отдельной авторизованной сессии владельца и пока не доказана."
-                " Пользовательские URL не запрашиваются; fallback и чужие каналы не используются.",
+                "MAXIBOT получает ссылку из сведений о канале после проверки владельца и прав администратора.",
                 buttons(("🔄 Проверить readiness", f"promotion_settings:{channel.id}"),
                         ("⬅️ Назад", f"promotion_channel:{channel.id}")))
     if screen.startswith("promotion_target_prompt:"):
@@ -2499,9 +2498,7 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
         if not channel:
             return await render_screen(db, admin, "promotion")
         return (f"🎯 Автоматическое обнаружение target\n\n📢 {channel.title}\n\n"
-                "Ручной ввод invite отключён. Официальный MAX Bot API в текущем клиенте не предоставляет метод invite-link;"
-                " Web/CDP discovery владельческой сессии ещё не доказана.\n\n"
-                "Статус: AUTO_TARGET_DISCOVERY=BLOCKED",
+                "Назначьте MAXIBOT администратором канала, затем проверьте подключение в карточке канала.",
                 buttons(("⬅️ Назад", f"promotion_settings:{channel.id}")))
     if screen == "about":
         return (
@@ -2666,7 +2663,13 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
                 BotConnection.status == "ACTIVE",
             ))
         custom_bot_ready = bool(custom_bot and custom_bot.admin_private_chat_id)
-        if not channel.accepting:
+        problem = channel_metadata(channel).get("connection_problem")
+        if problem:
+            status = ("Владелец канала изменился. Обратитесь в поддержку."
+                      if problem == "owner_changed" else
+                      "Подтвердите права MAXIBOT в канале и нажмите «Проверить подключение».")
+            status_icon = "🔴"
+        elif not channel.accepting:
             status = "Приём сообщений отключён"
             status_icon = "🔴"
         elif channel.inbox_chat_id or custom_bot_ready:
@@ -2693,6 +2696,7 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
                 f"💬 Чат для обращений:\n{inbox_status}\n\n"
                 f"{personal_link_block}")
         return text, buttons(
+            ("🔄 Проверить подключение", f"channel_admin_done:{channel.external_id}"),
             (inbox_action[0], inbox_action[1]),
             *((toggle,) if channel.inbox_chat_id else ()),
             ("⚙️ Настройка сообщений пользователя", f"settings:{channel.id}"),
@@ -3554,6 +3558,7 @@ class MenuRepository:
                     and not channel.bot_connection_id
                 )
                 channel.max_owner_user_id = owner_id
+                restore(channel)
                 channel.max_chat_metadata_json = payload["metadata"]
                 if not channel.bot_connection_id:
                     channel.max_connection_kind = PRIMARY
@@ -3723,7 +3728,10 @@ class MenuRepository:
             if len(channels) != 1:
                 return False
             channel = channels[0]
-            channel.accepting = False
+            suspend(channel, "bot_removed")
+            profile = await db.scalar(select(TrafficProfile).where(TrafficProfile.channel_id == channel.id))
+            if profile:
+                profile.target_url = None
             await db.commit()
             return True
 
@@ -4716,9 +4724,14 @@ class MenuRepository:
 
     async def set_receiving(self, channel_id: str, accepting: bool):
         async with self.session_factory() as db:
-            channel = await db.get(Channel, channel_id)
+            channel = await db.get(Channel, channel_id, with_for_update=True)
             if channel:
-                channel.accepting = accepting
+                state = channel_metadata(channel)
+                if state.get("connection_problem"):
+                    state["receiving_before_suspend"] = accepting
+                    channel.max_chat_metadata_json = json.dumps(state, ensure_ascii=False)
+                else:
+                    channel.accepting = accepting
                 await db.commit()
 
     async def set_daily_reports(self, channel_id: str, enabled: bool):
@@ -4878,74 +4891,6 @@ class MenuRepository:
             return list((await db.scalars(
                 select(Message).join(Conversation).where(Conversation.channel_id == channel_id).order_by(Message.created_at.asc(), Message.id.asc())
             )).all())
-
-    async def create_channel(self, admin_external_id: str, data: dict):
-        async with self.session_factory() as db:
-            admin = await db.scalar(select(Admin).where(Admin.external_id == admin_external_id))
-            if not admin:
-                admin = Admin(external_id=admin_external_id)
-                db.add(admin)
-                await db.flush()
-            external_id = str(data["external_id"])
-            channel = await db.scalar(select(Channel).where(Channel.admin_id == admin.id, Channel.external_id == external_id))
-            if channel:
-                registry = await db.scalar(select(ChannelSlugRegistry).where(
-                    ChannelSlugRegistry.max_channel_external_id == external_id
-                ))
-                if not registry:
-                    db.add(ChannelSlugRegistry(
-                        max_channel_external_id=external_id,
-                        public_slug=channel.public_slug,
-                        created_at=datetime.now(timezone.utc),
-                    ))
-                    await db.commit()
-                return channel.id
-            await self._check_quota(db, admin)
-            registry = await db.scalar(select(ChannelSlugRegistry).where(
-                ChannelSlugRegistry.max_channel_external_id == external_id
-            ))
-            if registry:
-                slug = registry.public_slug
-                slug_owner = await db.scalar(select(Channel.id).where(Channel.public_slug == slug))
-                if slug_owner:
-                    raise ValueError("MAX channel slug is already connected")
-                registry.last_connected_at = datetime.now(timezone.utc)
-                registry.disconnected_at = None
-            else:
-                slug = data.get("public_slug") or self._slug(data.get("title") or external_id)
-                base_slug = slug
-                suffix = 2
-                while await db.scalar(select(Channel.id).where(Channel.public_slug == slug)):
-                    slug = f"{base_slug}-{suffix}"
-                    suffix += 1
-                registry = ChannelSlugRegistry(
-                    max_channel_external_id=external_id,
-                    public_slug=slug,
-                    created_at=datetime.now(timezone.utc),
-                    last_connected_at=datetime.now(timezone.utc),
-                )
-                db.add(registry)
-            chat = data.get("chat") if isinstance(data.get("chat"), dict) else {}
-            link = chat.get("link")
-            is_public = bool(chat.get("is_public", chat.get("public", False)))
-            target = link if not is_public and valid_max_target(link) else None
-            metadata = json.dumps({
-                "title": chat.get("title") or data.get("title"),
-                "icon_present": bool(chat.get("icon")),
-                "is_public": is_public,
-                "link_present": bool(target),
-                "owner_id_present": bool(chat.get("owner_id")),
-                "participants_count": chat.get("participants_count") if isinstance(chat.get("participants_count"), int) else None,
-            }, ensure_ascii=False)
-            channel = Channel(admin_id=admin.id, external_id=external_id, title=data.get("title") or "Канал MAX",
-                              avatar_url=data.get("avatar_url"), public_slug=slug,
-                              max_owner_user_id=admin_external_id, max_chat_metadata_json=metadata)
-            db.add(channel)
-            db.add(TrafficProfile(channel_id=channel.id, enabled=True, target_url=target,
-                                  attribution_window_hours=settings.traffic_attribution_window_hours,
-                                  conversion_policy=settings.traffic_conversion_policy))
-            await db.commit()
-            return channel.id
 
     @staticmethod
     def _slug(value: str) -> str:
