@@ -1,0 +1,83 @@
+name: MAXIBOT — read-only channel diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      chat_id:
+        description: Public MAX channel ID (not a user ID)
+        required: true
+        type: string
+      recipient_certificate_b64:
+        description: Base64 PEM X.509 encryption certificate; private key stays with owner
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: maxibot-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: production
+      deployment: false
+    steps:
+      - name: Read bounded channel evidence and encrypt output
+        shell: bash
+        env:
+          CHAT_ID: ${{ inputs.chat_id }}
+          CERT_B64: ${{ inputs.recipient_certificate_b64 }}
+          SSH_KEY: ${{ secrets.MAXIBOT_PRODUCTION_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.MAXIBOT_PRODUCTION_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$CHAT_ID" =~ ^-[1-9][0-9]{0,18}$ ]] || { echo 'Invalid channel ID'; exit 1; }
+          [[ -n "$SSH_KEY" && -n "$KNOWN_HOSTS" && ${#CERT_B64} -le 16384 ]] || exit 1
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$d/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          printf '%s' "$CERT_B64" | base64 --decode > "$d/recipient.pem"
+          openssl x509 -in "$d/recipient.pem" -noout
+          if ! ssh -T -i "$d/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=10 root@135.106.166.46 bash -s -- "$CHAT_ID" > "$d/result" 2>&1 <<'REMOTE'
+          set -euo pipefail
+          chat="$1"
+          [[ "$chat" =~ ^-[1-9][0-9]{0,18}$ ]]
+          docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' maxibot-vps-db-1 psql -X -U maxibot -d maxibot -v ON_ERROR_STOP=1 -v chat_id="$chat" <<'SQL'
+          BEGIN READ ONLY;
+          SELECT version_num FROM alembic_version;
+          SELECT count(*) AS registered_channels FROM channels WHERE external_id = :'chat_id';
+          SELECT count(*) AS registry_entries, count(disconnected_at) AS disconnected_entries FROM channel_slug_registry WHERE max_channel_external_id = :'chat_id';
+          SELECT created_at, event, status, reason, bot_is_admin
+          FROM channel_connection_journal WHERE chat_id = :'chat_id'
+          ORDER BY created_at DESC LIMIT 50;
+          COMMIT;
+          SQL
+          printf 'Redis recovery record present: '
+          docker exec maxibot-vps-redis-1 redis-cli HEXISTS maxibot:primary-channel-recovery:v1 "$chat"
+          python3 - "$chat" <<'PY'
+          import subprocess, sys
+          ids = subprocess.check_output(["docker", "ps", "-q", "--filter", "label=service=maxibot", "--filter", "label=role=worker"], text=True).split()
+          print("Running worker count:", len(ids))
+          if len(ids) == 1:
+              p = subprocess.run(["docker", "logs", "--since", "24h", "--tail", "10000", ids[0]], capture_output=True, text=True, errors="replace", timeout=20)
+              if p.returncode:
+                  print("Worker log read: FAILED")
+              else:
+                  print("Matching lines in retained worker log:", sum(sys.argv[1] in line for line in (p.stdout + p.stderr).splitlines()))
+          PY
+          REMOTE
+          then
+            printf '\nRemote diagnostics: FAILED or partial\n' >> "$d/result"
+            result=failed
+          else
+            result=complete
+          fi
+          openssl cms -encrypt -binary -aes256 -in "$d/result" -outform DER -out "$d/result.der" "$d/recipient.pem"
+          printf 'DIAGNOSTIC_ENCRYPTED_BASE64='
+          base64 -w0 "$d/result.der"
+          printf '\n'
+          [[ "$result" == complete ]]
