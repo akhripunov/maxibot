@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from app.daily_reports import chat_subscriber_count, channel_existed_on_report_day, render_daily_report, report_date_due
 
 
@@ -52,11 +54,61 @@ def test_daily_report_classifies_confirmed_ad_unsubscribes_separately():
     assert "источник не подтверждён: -1" in text
 
 
-def test_daily_report_delivery_has_per_channel_disable_gate():
-    from pathlib import Path
+async def test_daily_report_delivery_is_disabled_even_at_scheduled_time():
+    from datetime import datetime
+    from unittest.mock import AsyncMock, Mock
+    from zoneinfo import ZoneInfo
+    from app.daily_reports import send_due_daily_reports
 
-    source = (Path(__file__).parents[1] / "app" / "daily_reports.py").read_text()
-    assert "if not channel.daily_reports_enabled:" in source
+    client = Mock()
+    client.send_message = AsyncMock()
+    client.get_chat = AsyncMock()
+    sessions = Mock(side_effect=AssertionError("Delivery must not read enabled, pending or failed reports"))
+    now = datetime(2026, 11, 30, 8, 30, tzinfo=ZoneInfo("Europe/Moscow"))
+    assert await send_due_daily_reports(client, sessions, now) == 0
+    assert await send_due_daily_reports(client, sessions, now) == 0
+    sessions.assert_not_called()
+    client.send_message.assert_not_awaited()
+    client.get_chat.assert_not_awaited()
+
+
+async def test_old_daily_report_buttons_do_not_change_settings():
+    from unittest.mock import AsyncMock, Mock
+    from app.bot.runtime import MaxBotRuntime
+    from app.integrations.max_client import MaxUpdate
+
+    client = Mock(answer_callback=AsyncMock(), send_message=AsyncMock())
+    runtime = MaxBotRuntime(client, Mock())
+    runtime.repo.channel_owned = AsyncMock(return_value=True)
+    runtime.repo.service_message_id = AsyncMock(return_value=None)
+    runtime._render = AsyncMock()
+    for action in ("on", "off"):
+        await runtime._callback(MaxUpdate("message_callback", user_id="owner", callback_id=f"cb-{action}",
+                                          button_payload=f"daily_reports:channel:{action}"))
+    assert not hasattr(runtime.repo, "set_daily_reports")
+    assert runtime._render.await_count == 2
+    client.send_message.assert_not_awaited()
+
+
+async def test_worker_restart_never_sends_daily_reports(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from app.bot.runtime import MaxBotRuntime
+
+    monkeypatch.setattr("app.security_tokens.validate_crypto_settings", lambda: None)
+    for _ in range(2):
+        client = Mock(updates=AsyncMock(side_effect=asyncio.CancelledError), send_message=AsyncMock())
+        runtime = MaxBotRuntime(client, Mock())
+        runtime._load_primary_marker = AsyncMock(return_value=None)
+        runtime._retry_pending_channel_connection = AsyncMock()
+        runtime._ads_ai_event_loop = AsyncMock()
+        runtime.connection_journal = Mock(prune_due=AsyncMock())
+        with pytest.raises(asyncio.CancelledError):
+            await runtime.run_forever()
+        await asyncio.sleep(0)
+        await runtime.stop()
+        client.send_message.assert_not_awaited()
+        runtime.connection_journal.prune_due.assert_awaited_once()
 
 
 def test_daily_report_counts_unique_members_and_exact_yclid_attribution():

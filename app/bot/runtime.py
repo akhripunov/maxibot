@@ -23,7 +23,6 @@ from app.core.config import settings
 from app.worker_health import write_heartbeat
 from app.bot.channel_connection_recovery import RecoveryStorageError, SUCCESS, activity_channel_id
 from app.bot.channel_connection_journal import CONNECT_ACTIONS, parse_screen, safe_id, search_channel_titles, render_journal_search, recent_recheck_candidates
-from app.daily_reports import send_due_daily_reports
 from app.integrations.max_client import MaxClient, MaxMessage, MaxUpdate, RealMaxClient, MaxApiError
 from app.security_tokens import decrypt_token, encrypt_token
 from app.ads.service import can_access_ads, run_bot_check, run_check, toggle_campaign_link
@@ -73,7 +72,7 @@ class MaxBotRuntime:
         self._custom_markers: dict[str, int | None] = {}
         self._custom_clients: dict[str, RealMaxClient] = {}
         self._custom_poll_task: asyncio.Task | None = None
-        self._daily_report_task: asyncio.Task | None = None
+        self._journal_maintenance_task: asyncio.Task | None = None
         self._ads_ai_event_task: asyncio.Task | None = None
         self._ads_ai_seen_events: set[tuple[str, str]] = set()
         self._broadcast_drafts: dict[str, str] = {}
@@ -91,9 +90,9 @@ class MaxBotRuntime:
         if self._custom_poll_task and not self._custom_poll_task.done():
             self._custom_poll_task.cancel()
             await asyncio.gather(self._custom_poll_task, return_exceptions=True)
-        if self._daily_report_task and not self._daily_report_task.done():
-            self._daily_report_task.cancel()
-            await asyncio.gather(self._daily_report_task, return_exceptions=True)
+        if self._journal_maintenance_task and not self._journal_maintenance_task.done():
+            self._journal_maintenance_task.cancel()
+            await asyncio.gather(self._journal_maintenance_task, return_exceptions=True)
         if self._ads_ai_event_task and not self._ads_ai_event_task.done():
             self._ads_ai_event_task.cancel()
             await asyncio.gather(self._ads_ai_event_task, return_exceptions=True)
@@ -105,8 +104,8 @@ class MaxBotRuntime:
         validate_crypto_settings()
         # This task lives in the same dedicated worker as the only official
         # MAX polling loop.  It never opens another update stream.
-        if self._daily_report_task is None or self._daily_report_task.done():
-            self._daily_report_task = asyncio.create_task(self._daily_report_loop())
+        if self._journal_maintenance_task is None or self._journal_maintenance_task.done():
+            self._journal_maintenance_task = asyncio.create_task(self._journal_maintenance_loop())
         if self._ads_ai_event_task is None or self._ads_ai_event_task.done():
             self._ads_ai_event_task = asyncio.create_task(self._ads_ai_event_loop())
         self.marker = await self._load_primary_marker()
@@ -184,8 +183,8 @@ class MaxBotRuntime:
                 checkpoint.marker = int(marker)
             await db.commit()
 
-    async def _daily_report_loop(self):
-        """Catch up safely after a worker restart, then check once a minute."""
+    async def _journal_maintenance_loop(self):
+        """Prune the connection journal without sending messages."""
         while not self._stop.is_set():
             try:
                 if self.connection_journal is not None:
@@ -194,14 +193,6 @@ class MaxBotRuntime:
                 raise
             except Exception:
                 logger.exception("MAX_CHANNEL_JOURNAL_RETENTION_FAILED")
-            try:
-                delivered = await send_due_daily_reports(self.client, self.session_factory)
-                if delivered:
-                    logger.info("DAILY_REPORTS_SENT count=%s", delivered)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("DAILY_REPORT_CYCLE_FAILED")
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=60)
             except asyncio.TimeoutError:
@@ -1589,9 +1580,7 @@ class MaxBotRuntime:
         elif action.startswith("daily_reports:"):
             bits = action.split(":", 2)
             channel_id = bits[1] if len(bits) > 1 else None
-            enabled = len(bits) > 2 and bits[2] == "on"
             if channel_id and await self.repo.channel_owned(user_id, channel_id):
-                await self.repo.set_daily_reports(channel_id, enabled)
                 await self._render(user_id, f"promotion_channel:{channel_id}", channel_id)
         elif action == "messages:global":
             logger.warning("MESSAGES_SCREEN_OPEN callback_id=%s admin_id=%s", update.callback_id, user_id)

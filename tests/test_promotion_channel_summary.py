@@ -4,7 +4,7 @@ from app.bot.menu import promotion_channel_summary
 def test_promotion_summary_uses_dashes_for_missing_channel_values():
     assert promotion_channel_summary("Москва 365", None, None, None) == (
         "📣 Продвижение\n\nКанал: Москва 365\n"
-        "Ежедневные отчёты: ✅ Включены\n\n"
+        "Автоматические отчёты: 🔴 Отключены\n\n"
         "Яндекс: -\nМетрика: -\nЛендинг: -"
     )
 
@@ -18,7 +18,7 @@ def test_promotion_summary_renders_selected_channel_values():
         False,
     ) == (
         "📣 Продвижение\n\nКанал: Твой Петербург\n"
-        "Ежедневные отчёты: 🔴 Отключены\n\n"
+        "Автоматические отчёты: 🔴 Отключены\n\n"
         "Яндекс: getuniq-u44683-2\n"
         "Метрика: 12345678\n"
         "Лендинг: https://go.maxibot.pro/peterburgLanding"
@@ -33,4 +33,4 @@ def test_promotion_summary_hides_tariff_even_when_subscription_is_active():
     )
     assert "Тариф" not in rendered
     assert "05.10.2026" not in rendered
-    assert "Ежедневные отчёты" in rendered
+    assert "Автоматические отчёты" in rendered

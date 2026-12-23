@@ -358,25 +358,23 @@ def test_delete_cancel_returns_to_current_promotion_channel():
     assert 'await self._render(user_id, f"channel:{channel_id}", channel_id)' not in section
 
 
-def test_daily_reports_toggle_is_rendered_between_analytics_and_inbox():
+def test_daily_reports_toggle_is_not_rendered():
     from pathlib import Path
-
     menu = (Path(__file__).parents[1] / "app" / "bot" / "menu.py").read_text()
-    start = menu.index('if screen.startswith("promotion_channel:")')
-    end = menu.index('if screen.startswith("promotion_landing:")', start)
-    section = menu[start:end]
-    assert 'Ежедневные отчёты:' in menu
-    assert 'daily_reports:{channel.id}' in section
-    assert section.index('("📊 Аналитика"') < section.index('daily_reports:{channel.id}') < section.index('("📩 Обращения / Предложка"')
+    assert 'daily_reports:{channel.id}' not in menu
+    assert 'set_daily_reports' not in menu
+    assert 'Автоматические отчёты: 🔴 Отключены' in menu
 
 
-def test_daily_reports_callback_updates_channel_and_returns_to_promotion_channel():
+def test_legacy_daily_report_callback_cannot_enable_delivery():
     from pathlib import Path
-
     source = (Path(__file__).parents[1] / "app" / "bot" / "runtime.py").read_text()
     section = source[source.index('elif action.startswith("daily_reports:")'):source.index('elif action == "messages:global"')]
-    assert 'await self.repo.set_daily_reports(channel_id, enabled)' in section
+    assert 'set_daily_reports' not in section
     assert 'await self._render(user_id, f"promotion_channel:{channel_id}", channel_id)' in section
+    assert '_daily_report_loop' not in source
+    assert 'send_due_daily_reports' not in source
+    assert 'asyncio.create_task(self._journal_maintenance_loop())' in source
 
 
 def test_about_screen_labels_home_navigation_explicitly():

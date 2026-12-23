@@ -223,18 +223,14 @@ async def test_paid_and_free_channels_are_separate_from_legacy_trial_rows(monkey
 
 def test_owner_channel_consumers_use_canonical_entitlement():
     menu = (Path(__file__).parents[1] / "app" / "bot" / "menu.py").read_text()
-    reports = (Path(__file__).parents[1] / "app" / "daily_reports.py").read_text()
     assert "resolve_channel_promotion_entitlement(db, external_id, channel.id)" in menu
-    assert "channel_promotion_entitlement(db, admin.external_id, channel.id)" in reports
 
 
 def test_second_channel_is_visible_but_paid_only_paths_use_the_canonical_gate():
     menu = (Path(__file__).parents[1] / "app" / "bot" / "menu.py").read_text()
-    reports = (Path(__file__).parents[1] / "app" / "daily_reports.py").read_text()
     main = (Path(__file__).parents[1] / "app" / "main.py").read_text()
     assert 'rows = [[(channel.title, f"promotion_channel:{channel.id}")] for channel in channels]' in menu
     assert 'resolve_channel_promotion_entitlement(db, admin.external_id, selected_id)' in menu
-    assert 'channel_promotion_entitlement(db, admin.external_id, channel.id)' in reports
     assert 'channel_promotion_entitlement(db, owner.external_id, channel.id)' in main
 
 

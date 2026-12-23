@@ -1175,10 +1175,9 @@ def promotion_channel_summary(channel_title: str, yandex_value: str | None,
                               daily_reports_enabled: bool = True,
                               subscription_expires_at: datetime | None = None) -> str:
     """Render only channel-scoped, non-secret promotion readiness fields."""
-    daily_reports_status = "✅ Включены" if daily_reports_enabled else "🔴 Отключены"
     return (
         f"📣 Продвижение\n\nКанал: {channel_title}\n"
-        f"Ежедневные отчёты: {daily_reports_status}\n\n"
+        "Автоматические отчёты: 🔴 Отключены\n\n"
         f"Яндекс: {yandex_value or '-'}\n"
         f"Метрика: {counter_id or '-'}\n"
         f"Лендинг: {landing_url or '-'}"
@@ -1229,7 +1228,7 @@ def subscription_management_text(admin: Admin, *, channel_count: int = 0, bot_co
         f"Оплачено до: {paid_until}\n\n"
         f"Подключено каналов: {channel_count}/{subscription_quota(admin)[0]}\n"
         f"Подключено ботов: {bot_count}/{subscription_quota(admin)[1]}\n"
-        "Ежедневные отчёты: ✅ Активно"
+        "Автоматические отчёты: 🔴 Отключены"
     )
 
 
@@ -1267,7 +1266,7 @@ def paid_subscription_status_text(subscription_expires_at: datetime, *, now: dat
 FREE_TIER_INFO_TEXT = (
     "🆓 Тариф Free действует бессрочно.\n\n"
     "Для первого подключённого канала доступны лендинг, переходы в MAX, "
-    "аналитика, ежедневные отчёты, Яндекс.Директ и Метрика.\n\n"
+    "аналитика, Яндекс.Директ и Метрика.\n\n"
     "Дополнительная активация не требуется."
 )
 
@@ -1974,11 +1973,7 @@ async def render_screen(db: AsyncSession, admin: Admin, screen: str, channel_id:
         controls = [(yandex_button, f"promotion_yandex:{channel.id}")]
         if is_maxibot_owner(admin):
             controls.append(("🤖 AI Продвижение", f"ads:{channel.id}"))
-        controls.extend([
-            ("📊 Аналитика", f"promotion_analytics:{channel.id}"),
-            (("⛔ Отключить ежедневные отчёты" if channel.daily_reports_enabled else "✅ Включить ежедневные отчёты"),
-             f"daily_reports:{channel.id}:{'off' if channel.daily_reports_enabled else 'on'}"),
-        ])
+        controls.append(("📊 Аналитика", f"promotion_analytics:{channel.id}"))
         if is_maxibot_owner(admin):
             controls.append(("📩 Обращения / Предложка", f"channel:{channel.id}"))
         controls.extend([
@@ -4732,14 +4727,6 @@ class MenuRepository:
                     channel.max_chat_metadata_json = json.dumps(state, ensure_ascii=False)
                 else:
                     channel.accepting = accepting
-                await db.commit()
-
-    async def set_daily_reports(self, channel_id: str, enabled: bool):
-        async with self.session_factory() as db:
-            row = await db.execute(select(Channel, Admin).join(Admin).where(Channel.id == channel_id))
-            channel, admin = row.first() or (None, None)
-            if channel and admin and await resolve_channel_promotion_entitlement(db, admin.external_id, channel.id) != "NONE":
-                channel.daily_reports_enabled = enabled
                 await db.commit()
 
     async def begin_inbox_connect(self, admin_external_id: str, channel_id: str) -> bool:

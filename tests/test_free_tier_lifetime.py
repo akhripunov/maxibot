@@ -14,6 +14,7 @@ from app.db.models import (
     Base,
     Channel,
     FreeTrial,
+    DailyChannelReport,
     LandingPage,
     OfflineConversion,
     TrafficMembership,
@@ -167,7 +168,7 @@ async def test_free_first_channel_landing_redirects_and_does_not_create_conversi
 
 
 @pytest.mark.asyncio
-async def test_first_free_channel_receives_daily_report(monkeypatch):
+async def test_enabled_and_pending_reports_never_send():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
@@ -198,6 +199,9 @@ async def test_first_free_channel_receives_daily_report(monkeypatch):
                 connected_at=datetime(2026, 10, 30, tzinfo=timezone.utc),
             )
             db.add(channel)
+            await db.flush()
+            for day, status in [(28, "PENDING"), (29, "FAILED"), (30, "SENDING")]:
+                db.add(DailyChannelReport(channel_id=channel.id, report_date=datetime(2026, 10, day).date(), status=status))
             await db.commit()
 
         delivered = await send_due_daily_reports(
@@ -205,10 +209,13 @@ async def test_first_free_channel_receives_daily_report(monkeypatch):
             sessions,
             now=datetime(2026, 11, 1, 9, tzinfo=ZoneInfo("Europe/Moscow")),
         )
-        assert delivered == 1
-        assert len(client.sent) == 1
-        assert client.sent[0][0] == "free-report-owner"
-        assert "Free report channel" in client.sent[0][1]
+        assert delivered == 0
+        assert client.sent == []
+        async with sessions() as db:
+            saved = await db.scalar(select(Channel).where(Channel.external_id == "free-report-channel"))
+            assert saved.daily_reports_enabled is True
+            reports = (await db.scalars(select(DailyChannelReport).order_by(DailyChannelReport.report_date))).all()
+            assert [r.status for r in reports] == ["PENDING", "FAILED", "SENDING"]
     finally:
         await engine.dispose()
 

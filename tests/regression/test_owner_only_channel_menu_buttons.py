@@ -53,7 +53,6 @@ async def test_maxibot_owner_keeps_all_three_buttons_and_original_order(db, monk
         ("🔗 Яндекс.Директ ⚠️ не подключен", f"promotion_yandex:{channel.id}"),
         ("🤖 AI Продвижение", f"ads:{channel.id}"),
         ("📊 Аналитика", f"promotion_analytics:{channel.id}"),
-        ("⛔ Отключить ежедневные отчёты", f"daily_reports:{channel.id}:off"),
         ("📩 Обращения / Предложка", f"channel:{channel.id}"),
         ("🗑 Удалить канал", f"delete:{channel.id}"),
         ("⬅️ Назад", "promotion"),
@@ -87,7 +86,6 @@ async def test_paid_channel_admin_without_maxibot_owner_id_does_not_see_owner_bu
     assert _button_pairs(channel_keyboard) == [
         ("🔗 Яндекс.Директ ⚠️ не подключен", f"promotion_yandex:{channel.id}"),
         ("📊 Аналитика", f"promotion_analytics:{channel.id}"),
-        ("⛔ Отключить ежедневные отчёты", f"daily_reports:{channel.id}:off"),
         ("🗑 Удалить канал", f"delete:{channel.id}"),
         ("⬅️ Назад", "promotion"),
     ]

@@ -39,6 +39,8 @@ for changed paths.
 
 ## Critical product and safety invariants
 
+- MAX API requirements 1.5: запрещены автоматические рассылки, сервисные и транзакционные уведомления через MAX API в личные сообщения и групповые чаты. Согласие пользователя не является исключением. Предоставление информации в ответ на непосредственный запрос пользователя разрешено.
+
 - Landing-to-MAX is an automatic redirect; no required landing click. Use the bot tracking deep link; a generic channel link does not prove click attribution. Keep BOT/CHANNEL, `chat_id`, owner, and invite URL contexts separate; preserve proven `yclid` → click ID → MAX user → channel attribution. Never infer `userDidSubscribe`; require confirmed membership and a proven visit link. Closed-channel owner approval remains required until production auto-approval is proven. A missing valid channel invite blocks the handoff.
 - Preserve the MAX mobile handoff contract in `docs/frozen_paths.yaml`, `QA_PROCESS.md`, `QA_ROLE.md`, and `tests/regression/test_mobile_max_handoff_contract.py`. Required real-device checks cannot be replaced by unit or synthetic tests; Android stays blocked until its real-device E2E is recorded.
 - Advertising campaign control is `OWNER_ONLY`. Do not change budgets, bids, strategies, targeting, creatives, campaign state, provider writes, or `ADS_*` write flags without explicit action-specific OWNER authorization. Keep both master flags OFF for ordinary diagnostics. `BOT` and `CHANNEL` are separate behaviorally frozen paid-traffic paths: use `docs/frozen_paths.yaml`, `scripts/frozen_path_guard.sh`, and required `FROZEN_PATH_REGRESSION` evidence; no cleanup refactor or gate bypass.

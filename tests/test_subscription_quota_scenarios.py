@@ -33,7 +33,7 @@ def test_subscription_management_displays_effective_limits_and_counts():
     assert "Текущий тариф: Pro" in text
     assert "Подключено каналов: 7/10" in text
     assert "Подключено ботов: 2/3" in text
-    assert "Ежедневные отчёты: ✅ Активно" in text
+    assert "Автоматические отчёты: 🔴 Отключены" in text
 
 
 class _ScalarSequence:
