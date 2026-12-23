@@ -25,12 +25,22 @@ def _weak_app_secret(value: str) -> bool:
     normalized = re.sub(r"[^a-z0-9]", "", secret.lower())
     return any(marker in normalized for marker in _APP_SECRET_PLACEHOLDERS)
 
+
+def _fernet_key(value: str) -> bytes:
+    """Accept a key wrapped in matching env-file quotes, then validate with Fernet."""
+    key = value.strip()
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in ('"', "'"):
+        key = key[1:-1].strip()
+    raw = key.encode()
+    base64.b64decode(raw, altchars=b"-_", validate=True)
+    return raw
+
+
 def _fernet() -> Fernet:
     configured = (settings.custom_bot_token_encryption_key or "").strip()
     if configured:
-        raw = configured.encode()
         try:
-            return Fernet(raw)
+            return Fernet(_fernet_key(configured))
         except Exception as exc:
             raise ValueError("CUSTOM_BOT_TOKEN_ENCRYPTION_KEY is invalid") from exc
     # Backward-compatible fallback for installations that have not yet added
@@ -44,7 +54,7 @@ def validate_crypto_configuration(*, real_mode: bool, app_secret: str, encryptio
     """Reject weak-pattern secrets before database/provider work in real mode."""
     if encryption_key and encryption_key.strip():
         try:
-            Fernet(encryption_key.strip().encode())
+            Fernet(_fernet_key(encryption_key))
         except Exception as exc:
             raise RuntimeError("CUSTOM_BOT_TOKEN_ENCRYPTION_KEY is invalid") from exc
     if real_mode and _weak_app_secret(app_secret):

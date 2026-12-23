@@ -30,6 +30,29 @@ def test_invalid_dedicated_fernet_key_is_rejected(monkeypatch):
         security_tokens.encrypt_token("token")
 
 
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_env_file_quoted_fernet_key_preserves_existing_tokens(monkeypatch, quote):
+    from cryptography.fernet import Fernet
+    from app import security_tokens
+    from app.core.config import settings
+
+    key = Fernet.generate_key()
+    existing = Fernet(key).encrypt(b"synthetic token").decode()
+    configured = f"{quote}{key.decode()}{quote}"
+    monkeypatch.setattr(settings, "custom_bot_token_encryption_key", configured)
+    security_tokens.validate_crypto_configuration(real_mode=False, app_secret="", encryption_key=configured)
+    assert security_tokens.decrypt_token(existing) == "synthetic token"
+    assert Fernet(key).decrypt(security_tokens.encrypt_token("new token").encode()) == b"new token"
+
+
+def test_mismatched_fernet_quotes_are_rejected():
+    from cryptography.fernet import Fernet
+    from app.security_tokens import validate_crypto_configuration
+
+    with pytest.raises(RuntimeError, match="CUSTOM_BOT_TOKEN_ENCRYPTION_KEY"):
+        validate_crypto_configuration(real_mode=False, app_secret="", encryption_key="'" + Fernet.generate_key().decode() + '"')
+
+
 def test_real_mode_rejects_weak_application_secret():
     from app.security_tokens import validate_crypto_configuration
 
